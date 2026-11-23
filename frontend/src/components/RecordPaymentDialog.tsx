@@ -59,23 +59,24 @@ export function RecordPaymentDialog({ job, kind, initialTarget = 'customer', onC
     queryFn: async () => (await api.get<Array<{ id: number; name: string; balance: number }>>('/cash-accounts/')).data,
   })
 
-  // Auto-select first cash account if none selected
+  // Auto-select corresponding cash account based on method
   const accounts = accountsQuery.data || []
-  const effectiveAccount = cashAccount || (accounts.length > 0 ? String(accounts[0].id) : '')
+  const pettyAccount = accounts.find((a: any) => a.account_type === 'petty' || a.name.toLowerCase().includes('petty') || a.name.toLowerCase().includes('cash'))
+  const bankAccount = accounts.find((a: any) => a.account_type === 'net_bank' || a.name.toLowerCase().includes('bank') || a.name.toLowerCase().includes('upi'))
+
+  const defaultAccountForMethod = (m: string) => {
+    if (m === 'GPay') return bankAccount ? String(bankAccount.id) : (accounts[0] ? String(accounts[0].id) : '')
+    return pettyAccount ? String(pettyAccount.id) : (accounts[0] ? String(accounts[0].id) : '')
+  }
+
+  const effectiveAccount = cashAccount || defaultAccountForMethod(method)
 
   const handleMethodChange = (newMethod: string) => {
     setMethod(newMethod)
-    if (accounts.length > 0) {
-      if (newMethod.toLowerCase().includes('god')) {
-        const godAcc = accounts.find((a: any) => a.account_type === 'first_payment' || a.name.toLowerCase().includes('god'))
-        if (godAcc) setCashAccount(String(godAcc.id))
-      } else if (newMethod.toLowerCase().includes('petty') || newMethod.toLowerCase().includes('cash')) {
-        const pettyAcc = accounts.find((a: any) => a.account_type === 'petty' || a.name.toLowerCase().includes('petty'))
-        if (pettyAcc) setCashAccount(String(pettyAcc.id))
-      } else if (newMethod.toLowerCase().includes('upi') || newMethod.toLowerCase().includes('bank') || newMethod.toLowerCase().includes('neft') || newMethod.toLowerCase().includes('cheque') || newMethod.toLowerCase().includes('card')) {
-        const bankAcc = accounts.find((a: any) => a.account_type === 'net_bank' || a.name.toLowerCase().includes('bank'))
-        if (bankAcc) setCashAccount(String(bankAcc.id))
-      }
+    if (newMethod === 'GPay' && bankAccount) {
+      setCashAccount(String(bankAccount.id))
+    } else if (newMethod === 'Cash' && pettyAccount) {
+      setCashAccount(String(pettyAccount.id))
     }
   }
 
@@ -254,12 +255,8 @@ export function RecordPaymentDialog({ job, kind, initialTarget = 'customer', onC
                 label="Payment Mode"
                 onChange={(e) => handleMethodChange(e.target.value)}
               >
-                <MenuItem value="Petty Cash">💵 Petty Cash</MenuItem>
-                <MenuItem value="UPI / GPay">📱 UPI / GPay</MenuItem>
-                <MenuItem value="Bank Transfer">🏦 Net Banking / NEFT</MenuItem>
-                {target === 'customer' && <MenuItem value="First Payment to God">🙏 First Payment to God (Sacred Reserve)</MenuItem>}
-                <MenuItem value="Cheque">📄 Cheque</MenuItem>
-                <MenuItem value="Card">💳 Card</MenuItem>
+                <MenuItem value="Cash">💵 Cash</MenuItem>
+                <MenuItem value="GPay">📱 GPay</MenuItem>
               </Select>
             </FormControl>
           </Box>

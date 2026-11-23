@@ -1,17 +1,21 @@
 import { useState } from 'react'
+import { useNavigate } from 'react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Alert, Box, Button, Card, CardContent, Chip, CircularProgress, Dialog, DialogActions,
-  DialogContent, DialogTitle, Divider, FormControl, InputLabel, ListItemIcon, ListItemText,
-  Menu, MenuItem, Select, Stack, Tab, Table, TableBody, TableCell, TableHead, TableRow,
-  Tabs, TextField, Typography,
+  DialogContent, DialogTitle, Divider, FormControl, IconButton, InputLabel, ListItemIcon, ListItemText,
+  Menu, MenuItem, Paper, Select, Stack, Tab, Table, TableBody, TableCell, TableHead, TableRow,
+  Tabs, TextField, Tooltip, Typography,
 } from '@mui/material'
 import AccountBalanceWalletRounded from '@mui/icons-material/AccountBalanceWalletRounded'
 import AddRounded from '@mui/icons-material/AddRounded'
 import CallMadeRounded from '@mui/icons-material/CallMadeRounded'
 import CallReceivedRounded from '@mui/icons-material/CallReceivedRounded'
 import CompareArrowsRounded from '@mui/icons-material/CompareArrowsRounded'
+import DeleteOutlineRounded from '@mui/icons-material/DeleteOutlineRounded'
+import EditRounded from '@mui/icons-material/EditRounded'
 import KeyboardArrowDownRounded from '@mui/icons-material/KeyboardArrowDownRounded'
+import MenuBookRounded from '@mui/icons-material/MenuBookRounded'
 import ReceiptLongRounded from '@mui/icons-material/ReceiptLongRounded'
 import SearchRounded from '@mui/icons-material/SearchRounded'
 
@@ -81,6 +85,7 @@ function typeChipColor(typeKey: string): 'success' | 'warning' | 'error' | 'info
 }
 
 export function FinancePage() {
+  const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [tab, setTab] = useState<'all' | 'customer_payment' | 'vendor_payment' | 'manual' | 'transfer'>('all')
   const [search, setSearch] = useState('')
@@ -93,6 +98,19 @@ export function FinancePage() {
   const [expenseModal, setExpenseModal] = useState(false)
   const [transferModal, setTransferModal] = useState(false)
   const [actionError, setActionError] = useState('')
+
+  // Edit vendor payment state
+  interface EditingVendorPayment {
+    id: number
+    supplierName: string
+    jobNumber: string
+    amount: string
+    method: 'Cash' | 'GPay'
+    paymentDate: string
+    referenceNo: string
+  }
+  const [editingVendor, setEditingVendor] = useState<EditingVendorPayment | null>(null)
+  const [editVendorError, setEditVendorError] = useState('')
 
   // Expense form state
   const [expenseType, setExpenseType] = useState<'expense' | 'credit' | 'debit'>('expense')
@@ -207,6 +225,72 @@ export function FinancePage() {
     onError: (err) => setActionError(apiError(err)),
   })
 
+  // Edit Vendor Payment mutation
+  const editVendorMutation = useMutation({
+    mutationFn: async () => {
+      if (!editingVendor) return
+      const amt = Number(editingVendor.amount)
+      if (isNaN(amt) || amt <= 0) throw new Error('Enter a valid payment amount.')
+      await api.patch(`/vendor-payments/${editingVendor.id}/`, {
+        amount: amt,
+        payment_date: editingVendor.paymentDate,
+        method: editingVendor.method,
+        reference_no: editingVendor.referenceNo.trim(),
+      })
+    },
+    onSuccess: async () => {
+      setEditingVendor(null)
+      setEditVendorError('')
+      await queryClient.invalidateQueries({ queryKey: ['finance-unified-ledger'] })
+      await queryClient.invalidateQueries({ queryKey: ['dashboard'] })
+      await queryClient.invalidateQueries({ queryKey: ['daybook'] })
+    },
+    onError: (err) => setEditVendorError(apiError(err)),
+  })
+
+  // Delete Vendor Payment mutation
+  const deleteVendorPaymentMutation = useMutation({
+    mutationFn: async (id: number) => {
+      await api.delete(`/vendor-payments/${id}/`)
+    },
+    onSuccess: async () => {
+      setEditingVendor(null)
+      setEditVendorError('')
+      await queryClient.invalidateQueries({ queryKey: ['finance-unified-ledger'] })
+      await queryClient.invalidateQueries({ queryKey: ['dashboard'] })
+      await queryClient.invalidateQueries({ queryKey: ['daybook'] })
+    },
+    onError: (err) => setEditVendorError(apiError(err)),
+  })
+
+  // Delete Finance Entry mutation
+  const deleteFinanceEntryMutation = useMutation({
+    mutationFn: async (id: number) => {
+      await api.delete(`/daybook/${id}/`)
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['finance-unified-ledger'] })
+      await queryClient.invalidateQueries({ queryKey: ['dashboard'] })
+      await queryClient.invalidateQueries({ queryKey: ['daybook'] })
+    },
+    onError: (err) => setActionError(apiError(err)),
+  })
+
+  const handleOpenEditVendor = (entry: LedgerEntry) => {
+    setEditVendorError('')
+    const methodUpper = String(entry.method || '').toLowerCase()
+    const isGpay = methodUpper.includes('gpay') || methodUpper.includes('upi') || methodUpper.includes('bank')
+    setEditingVendor({
+      id: entry.raw_id,
+      supplierName: entry.supplier_name || entry.reason || 'Supplier',
+      jobNumber: entry.job_number || '',
+      amount: String(entry.debit || ''),
+      method: isGpay ? 'GPay' : 'Cash',
+      paymentDate: entry.date || new Date().toISOString().slice(0, 10),
+      referenceNo: entry.reference_no || '',
+    })
+  }
+
   const data = ledgerQuery.data
   const accounts = data?.summary.accounts || []
   const pettyAccount = accounts.find((a) => a.account_type === 'petty' || a.name.toLowerCase().includes('petty'))
@@ -237,6 +321,15 @@ export function FinancePage() {
         description="Unified ledger tracking customer receipts, supplier settlements, expenses, and cash movements."
         actions={
           <Stack direction="row" spacing={1} flexWrap="wrap" gap={1} alignItems="center">
+            <Button
+              variant="outlined"
+              color="primary"
+              startIcon={<MenuBookRounded />}
+              onClick={() => navigate('/daybook')}
+              sx={{ textTransform: 'none', fontWeight: 750, borderRadius: 2 }}
+            >
+              Day Book
+            </Button>
             <Button
               variant="contained"
               size="medium"
@@ -353,6 +446,22 @@ export function FinancePage() {
           <ListItemText
             primary={<Typography fontWeight={750} fontSize={14}>Vendor Payment</Typography>}
             secondary={<Typography fontSize={12} color="text.secondary">Payout to supplier for outsourced jobs</Typography>}
+          />
+        </MenuItem>
+
+        <MenuItem
+          onClick={() => {
+            setAddMenuAnchor(null)
+            navigate('/daybook')
+          }}
+          sx={{ py: 1.2, borderRadius: 1.8 }}
+        >
+          <ListItemIcon sx={{ color: 'primary.main', minWidth: 38 }}>
+            <MenuBookRounded />
+          </ListItemIcon>
+          <ListItemText
+            primary={<Typography fontWeight={750} fontSize={14}>Day Book (Daily Report)</Typography>}
+            secondary={<Typography fontSize={12} color="text.secondary">View daily side-by-side incomes & expenses with Cash and GPay</Typography>}
           />
         </MenuItem>
 
@@ -714,6 +823,7 @@ export function FinancePage() {
                   <TableCell sx={{ fontWeight: 800 }}>Account</TableCell>
                   <TableCell sx={{ fontWeight: 800 }}>Method / Ref</TableCell>
                   <TableCell sx={{ fontWeight: 800 }}>Recorded By</TableCell>
+                  <TableCell align="center" sx={{ fontWeight: 800, width: 80 }}>Actions</TableCell>
                 </TableRow>
               </TableHead>
               <TableBody>
@@ -767,6 +877,31 @@ export function FinancePage() {
                     </TableCell>
                     <TableCell sx={{ fontSize: 12, color: 'text.secondary' }}>
                       {entry.recorded_by || '—'}
+                    </TableCell>
+                    <TableCell align="center" sx={{ whiteSpace: 'nowrap' }}>
+                      {entry.type_key === 'vendor_payment' ? (
+                        <Tooltip title="Edit Supplier Payment">
+                          <IconButton size="small" color="primary" onClick={() => handleOpenEditVendor(entry)}>
+                            <EditRounded fontSize="small" />
+                          </IconButton>
+                        </Tooltip>
+                      ) : ['expense', 'credit', 'debit'].includes(entry.type_key) ? (
+                        <Tooltip title="Delete Finance Entry">
+                          <IconButton
+                            size="small"
+                            color="error"
+                            onClick={() => {
+                              if (window.confirm(`Delete this ${entry.type} of ₹${entry.credit || entry.debit}? This will reverse the account balance.`)) {
+                                deleteFinanceEntryMutation.mutate(entry.raw_id)
+                              }
+                            }}
+                          >
+                            <DeleteOutlineRounded fontSize="small" />
+                          </IconButton>
+                        </Tooltip>
+                      ) : (
+                        <Typography fontSize={11} color="text.disabled">—</Typography>
+                      )}
                     </TableCell>
                   </TableRow>
                 ))}
@@ -965,6 +1100,100 @@ export function FinancePage() {
           >
             {transferMutation.isPending ? 'Transferring…' : 'Execute Transfer'}
           </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* DIALOG 5: Edit Vendor Payment */}
+      <Dialog open={Boolean(editingVendor)} onClose={() => setEditingVendor(null)} maxWidth="sm" fullWidth>
+        <DialogTitle sx={{ fontWeight: 800 }}>Edit Supplier Payment</DialogTitle>
+        <DialogContent sx={{ pt: 1 }}>
+          {editVendorError && <Alert severity="error" sx={{ mb: 2 }}>{editVendorError}</Alert>}
+          {editingVendor && (
+            <Stack spacing={2} sx={{ mt: 1 }}>
+              <Paper variant="outlined" sx={{ p: 1.5, bgcolor: '#f8fafc', borderRadius: 2 }}>
+                <Stack direction="row" justifyContent="space-between" alignItems="center">
+                  <Box>
+                    <Typography variant="caption" color="text.secondary" fontWeight={700}>SUPPLIER</Typography>
+                    <Typography variant="subtitle2" fontWeight={800}>{editingVendor.supplierName}</Typography>
+                  </Box>
+                  {editingVendor.jobNumber && (
+                    <Chip size="small" label={`Job: ${editingVendor.jobNumber}`} sx={{ fontWeight: 750 }} />
+                  )}
+                </Stack>
+              </Paper>
+
+              <TextField
+                label="Payment Amount (₹)"
+                type="number"
+                fullWidth
+                size="small"
+                required
+                value={editingVendor.amount}
+                onChange={(e) => setEditingVendor({ ...editingVendor, amount: e.target.value })}
+                slotProps={{ htmlInput: { min: 0.01, step: 0.01 } }}
+              />
+
+              <FormControl fullWidth size="small">
+                <InputLabel>Payment Mode</InputLabel>
+                <Select
+                  value={editingVendor.method}
+                  label="Payment Mode"
+                  onChange={(e) => setEditingVendor({ ...editingVendor, method: e.target.value as 'Cash' | 'GPay' })}
+                >
+                  <MenuItem value="Cash">💵 Cash (Petty Cash Drawer)</MenuItem>
+                  <MenuItem value="GPay">📱 GPay (Net Bank / UPI)</MenuItem>
+                </Select>
+              </FormControl>
+
+              <TextField
+                label="Payment Date"
+                type="date"
+                fullWidth
+                size="small"
+                required
+                value={editingVendor.paymentDate}
+                onChange={(e) => setEditingVendor({ ...editingVendor, paymentDate: e.target.value })}
+                slotProps={{ inputLabel: { shrink: true } }}
+              />
+
+              <TextField
+                label="Reference / Transaction Note"
+                placeholder="UPI ID, Cheque No, Voucher #..."
+                fullWidth
+                size="small"
+                value={editingVendor.referenceNo}
+                onChange={(e) => setEditingVendor({ ...editingVendor, referenceNo: e.target.value })}
+              />
+            </Stack>
+          )}
+        </DialogContent>
+        <DialogActions sx={{ px: 3, pb: 2.5, justifyContent: 'space-between' }}>
+          {editingVendor && (
+            <Button
+              color="error"
+              startIcon={<DeleteOutlineRounded />}
+              onClick={() => {
+                if (window.confirm('Delete this vendor payment? This will reverse the cash account deduction and restore the supplier pending balance.')) {
+                  deleteVendorPaymentMutation.mutate(editingVendor.id)
+                }
+              }}
+              disabled={deleteVendorPaymentMutation.isPending || editVendorMutation.isPending}
+            >
+              Delete Payment
+            </Button>
+          )}
+          <Stack direction="row" spacing={1}>
+            <Button onClick={() => setEditingVendor(null)} color="inherit">
+              Cancel
+            </Button>
+            <Button
+              variant="contained"
+              onClick={() => editVendorMutation.mutate()}
+              disabled={deleteVendorPaymentMutation.isPending || editVendorMutation.isPending}
+            >
+              {editVendorMutation.isPending ? 'Saving...' : 'Save Changes'}
+            </Button>
+          </Stack>
         </DialogActions>
       </Dialog>
     </Box>

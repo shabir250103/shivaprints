@@ -214,7 +214,7 @@ function initialForm(row?: ApiRecord): Form {
     side_option: String(row?.side_option || ''),
     sheet_count: String(row?.sheet_count ?? '0'),
     wastage_count: String(row?.wastage_count ?? '0'),
-    wastage_operator: String(row?.wastage_operator || ''),
+    wastage_operator: String(row?.is_machine_wastage ? 'machine' : (row?.wastage_operator || '')),
     printer: String(row?.printer || ''),
     designer: String(row?.designer || row?.assigned_designer || ''),
     printing_operator: String(row?.printing_operator || ''),
@@ -229,7 +229,7 @@ function initialForm(row?: ApiRecord): Form {
     delivery_courier: Boolean(row?.delivery_courier),
     total_amount: String(row?.total_amount ?? '0'),
     advance: String(row?.advance ?? '0'),
-    payment_method: String(row?.payment_method || 'Petty Cash'),
+    payment_method: String(row?.payment_method || 'Cash'),
     expenses: String(row?.expenses ?? '0'),
     payment_status: String(row?.payment_status || 'unpaid'),
     payment_option: String(row?.payment_option || ''),
@@ -475,7 +475,21 @@ export function ConvertToInJobDialog({ row, pending, error, page = false, standa
         return
       }
       if (key === 'payment_method') {
-        if (!row?.id) payload['payment_method_input'] = value
+        payload['payment_method'] = value
+        payload['payment_method_input'] = value
+        return
+      }
+      if (key === 'wastage_operator') {
+        if (value === 'machine') {
+          payload['is_machine_wastage'] = true
+          payload['wastage_operator'] = null
+        } else if (value) {
+          payload['is_machine_wastage'] = false
+          payload['wastage_operator'] = Number(value)
+        } else {
+          payload['is_machine_wastage'] = false
+          payload['wastage_operator'] = null
+        }
         return
       }
       if (key === 'assigned_users') payload[key] = value
@@ -593,7 +607,11 @@ export function ConvertToInJobDialog({ row, pending, error, page = false, standa
           {number('sheet_count', 'Sheet Count')}
            <TextField label="In Job Click Count (read-only; DS counts 2 per sheet)" value={calculatedClicks} size="small" fullWidth slotProps={{ input: { readOnly: true } }} helperText="Updates automatically from sheet count and Side." />
            {number('wastage_count', 'Wastage Count')}
-           {Number(form.wastage_count || 0) > 0 && select('wastage_operator', 'Wastage done by', [{ value: '', label: 'Select employee' }, ...(options.data?.users || []).map((user) => ({ value: String(user.id), label: userLabel(user) }))])}
+           {Number(form.wastage_count || 0) > 0 && select('wastage_operator', 'Wastage done by', [
+             { value: '', label: 'Select employee or machine' },
+             { value: 'machine', label: '⚙️ Machine Generated' },
+             ...(options.data?.users || []).map((user) => ({ value: String(user.id), label: userLabel(user) })),
+           ])}
           {field('colour_spec', 'Colour')}
           {select('printer', 'Printer', lookup(options.data?.machines), can('machine') ? 'printer' : undefined)}
           {select('designer', 'Designer', [{ value: '', label: 'Unassigned' }, ...(options.data?.users || []).map((user) => ({ value: String(user.id), label: userLabel(user) }))], can('users') ? 'designer' : undefined)}
@@ -612,12 +630,9 @@ export function ConvertToInJobDialog({ row, pending, error, page = false, standa
         </Section>
         {canShowPayments && <Section title="Finance">
           {number('total_amount', 'Total Amount')}{number('advance', 'Advance')}
-          {Number(form.advance || 0) > 0 && select('payment_method', 'Advance Method', [
-            { value: 'Petty Cash', label: '💵 Petty Cash' },
-            { value: 'UPI', label: '📱 UPI / GPay / Online' },
-            { value: 'Net Banking', label: '🏦 Net Banking / NEFT' },
-            { value: "God's Account", label: "🙏 First Payment to God (Sacred Reserve)" },
-            { value: 'Cheque', label: '📄 Cheque' },
+          {Number(form.advance || 0) > 0 && select('payment_method', 'Payment Mode', [
+            { value: 'Cash', label: '💵 Cash' },
+            { value: 'GPay', label: '📱 GPay' },
           ])}
           <TextField label="Balance" value={balance.toFixed(2)} size="small" fullWidth slotProps={{ input: { readOnly: true } }} />
           {number('expenses', 'Expenses')}

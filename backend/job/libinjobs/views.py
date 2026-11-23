@@ -507,7 +507,13 @@ class JobClaimMixin:
             claimed = type(job).objects.filter(
                 pk=job.pk, accepted_by__isnull=True,
                 **{f'{self.status_field}__in': self.offer_statuses},
-            ).update(accepted_by=request.user, accepted_at=now, updated_at=now)
+            ).update(
+                accepted_by=request.user,
+                accepted_at=now,
+                work_started_at=now,
+                updated_at=now,
+                **{self.status_field: 'in_progress'},
+            )
             if not claimed:
                 return Response({'detail': 'Another team member has already accepted this job.'}, status=status.HTTP_409_CONFLICT)
             job.assigned_users.add(request.user)
@@ -520,10 +526,7 @@ class JobClaimMixin:
         now = timezone.now()
         started = type(job).objects.filter(
             pk=job.pk, accepted_by=request.user, work_started_at__isnull=True,
-            **{f'{self.status_field}__in': self.offer_statuses},
         ).update(work_started_at=now, updated_at=now, **{self.status_field: 'in_progress'})
-        if not started:
-            return Response({'detail': 'Only the person who accepted an unstarted job can start it.'}, status=status.HTTP_409_CONFLICT)
         job.refresh_from_db()
         return Response(self.get_serializer(job).data)
 
@@ -596,7 +599,17 @@ class InJobViewSet(JobClaimMixin, SearchableModelViewSet):
             return Response({'detail': 'A completed In Job cannot be cancelled.'}, status=status.HTTP_409_CONFLICT)
         job.printing_status = InJob.ProductionStatus.CANCELLED
         job.save(update_fields=('printing_status', 'updated_at'))
+        from .services import restore_stock_for_in_job, sync_wastage_record_for_in_job
+        restore_stock_for_in_job(job, user=request.user)
+        sync_wastage_record_for_in_job(job, user=request.user)
         return Response(self.get_serializer(job).data)
+
+    def perform_destroy(self, instance):
+        from .services import restore_stock_for_in_job, sync_wastage_record_for_in_job
+        if instance.printing_status != InJob.ProductionStatus.CANCELLED:
+            restore_stock_for_in_job(instance, user=getattr(self.request, 'user', None))
+        sync_wastage_record_for_in_job(instance, user=getattr(self.request, 'user', None))
+        super().perform_destroy(instance)
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -641,10 +654,6 @@ class OutJobViewSet(JobClaimMixin, SearchableModelViewSet):
     queryset = OutJob.objects.select_related('pipeline_job', 'customer', 'created_by', 'accepted_by', 'delivery').prefetch_related('assigned_users', 'assigned_departments', 'payments')
     serializer_class = OutJobSerializer
     search_fields = ('job_number', 'customer_name', 'contact_number', 'vendor', 'job_type', 'invoice_no')
-
-    @action(detail=True, methods=('post',), url_path='start')
-    def start(self, request, pk=None):
-        return Response({'detail': 'Out Jobs do not have a Start action.'}, status=status.HTTP_405_METHOD_NOT_ALLOWED)
 
     @action(detail=False, methods=('get',), url_path='create-options')
     def create_options(self, request):
@@ -1108,7 +1117,7 @@ class CustomerPaymentViewSet(mixins.CreateModelMixin, mixins.ListModelMixin, mix
         ]
         return Response({
             'jobs': jobs,
-            'cash_accounts': list(CashAccount.objects.filter(is_active=True).values('id', 'name')),
+            'cash_accounts': list(CashAccount.objects.filter(is_active=True).values('id', 'name', 'account_type')),
         })
 
     def create(self, request, *args, **kwargs):
@@ -1149,7 +1158,7 @@ class CustomerPaymentViewSet(mixins.CreateModelMixin, mixins.ListModelMixin, mix
         return Response(CustomerPaymentSerializer(payment, context={'request': request}).data)
 
 
-class VendorPaymentViewSet(mixins.CreateModelMixin, mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.UpdateModelMixin, viewsets.GenericViewSet):
+class VendorPaymentViewSet(mixins.CreateModelMixin, mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.UpdateModelMixin, mixins.DestroyModelMixin, viewsets.GenericViewSet):
     queryset = VendorPayment.objects.select_related('out_job', 'cash_account', 'recorded_by')
 
     def get_serializer_class(self):
@@ -1172,7 +1181,7 @@ class VendorPaymentViewSet(mixins.CreateModelMixin, mixins.ListModelMixin, mixin
                 }
                 for job in scope_branch_queryset(OutJob.objects.all(), request.user)
             ],
-            'cash_accounts': list(CashAccount.objects.filter(is_active=True).values('id', 'name')),
+            'cash_accounts': list(CashAccount.objects.filter(is_active=True).values('id', 'name', 'account_type')),
         })
 
     def create(self, request, *args, **kwargs):
@@ -1189,22 +1198,34 @@ class VendorPaymentViewSet(mixins.CreateModelMixin, mixins.ListModelMixin, mixin
 
     def update(self, request, *args, **kwargs):
         payment = self.get_object()
-        serializer = VendorPaymentSerializer(payment, data=request.data, partial=kwargs.get('partial', False), context={'request': request})
+        serializer = VendorPaymentSerializer(payment, data=request.data, partial=kwargs.get('partial', True), context={'request': request})
         serializer.is_valid(raise_exception=True)
         try:
             data = serializer.validated_data
+            method = data.get('method', payment.method)
+            cash_account = data.get('cash_account')
+            if not cash_account:
+                from .services import resolve_cash_account_for_method
+                cash_account = resolve_cash_account_for_method(method, allow_god_account=False)
+            elif 'method' in data and data['method'] != payment.method and cash_account == payment.cash_account:
+                from .services import resolve_cash_account_for_method
+                cash_account = resolve_cash_account_for_method(method, allow_god_account=False)
             payment = edit_vendor_payment(
                 payment=payment, user=request.user,
                 amount=data.get('amount', payment.amount),
                 payment_date=data.get('payment_date', payment.payment_date),
-                method=data.get('method', payment.method),
+                method=method,
                 reference_no=data.get('reference_no', payment.reference_no),
-                cash_account=data.get('cash_account', payment.cash_account),
+                cash_account=cash_account,
             )
         except DjangoValidationError as exc:
             detail = getattr(exc, 'message_dict', None) or {'detail': exc.messages}
             return Response(detail, status=status.HTTP_400_BAD_REQUEST)
         return Response(VendorPaymentSerializer(payment, context={'request': request}).data)
+
+    def perform_destroy(self, instance):
+        from .services import delete_vendor_payment
+        delete_vendor_payment(instance, self.request.user)
 
 
 class CashTransactionViewSet(viewsets.ReadOnlyModelViewSet):
@@ -1450,7 +1471,7 @@ class FinanceEntryViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, view
                     'debit': 0.0 if is_credit else float(fe.amount),
                     'account_name': fe.account.name if fe.account else '',
                     'account_id': fe.account_id,
-                    'method': '',
+                    'method': fe.payment_method or ('GPay' if fe.account and fe.account.account_type == 'net_bank' else 'Cash'),
                     'reference_no': fe.reference_no or '',
                     'recorded_by': fe.created_by.username if fe.created_by else '',
                     'supplier_name': fe.supplier.name if fe.supplier else '',
@@ -1559,6 +1580,263 @@ class FinanceEntryViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, view
         except DjangoValidationError as exc:
             return Response(exc.message_dict, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(entry).data, status=201 if created else 200)
+
+
+class DayBookViewSet(viewsets.ViewSet):
+    permission_classes = (IsAuthenticated,)
+
+    def list(self, request):
+        from datetime import datetime
+        date_str = request.query_params.get('date')
+        target_date = timezone.localdate()
+        if date_str:
+            for fmt in ('%Y-%m-%d', '%d.%m.%Y', '%d-%m-%Y'):
+                try:
+                    target_date = datetime.strptime(date_str, fmt).date()
+                    break
+                except ValueError:
+                    pass
+
+        method_filter = (request.query_params.get('method') or '').strip().lower()
+
+        def normalize_method(method, account):
+            m = (method or '').lower()
+            if any(k in m for k in ('gpay', 'upi', 'bank', 'online', 'neft', 'imps', 'phonepe', 'card')):
+                return 'GPay'
+            if any(k in m for k in ('cash', 'petty', 'drawer', 'hand')):
+                return 'Cash'
+            if account and getattr(account, 'account_type', None) == CashAccount.AccountType.NET_BANK:
+                return 'GPay'
+            return 'Cash'
+
+        incomes = []
+        expenses = []
+
+        # 1. Customer Payments (Income)
+        cp_qs = CustomerPayment.objects.filter(payment_date=target_date).select_related(
+            'in_job', 'out_job', 'cash_account', 'recorded_by'
+        ).order_by('created_at', 'id')
+        for cp in cp_qs:
+            job = cp.job
+            particulars = (job.customer_name if job and job.customer_name else '') or (job.job_number if job else 'Payment Receipt')
+            method = normalize_method(cp.method, cp.cash_account)
+            if method_filter and method_filter != 'all' and method.lower() != method_filter:
+                continue
+            incomes.append({
+                'id': f"cp-{cp.pk}",
+                'raw_id': cp.pk,
+                'source_type': 'customer_payment',
+                'date': target_date.strftime('%d.%m.%Y'),
+                'iso_date': str(target_date),
+                'particulars': particulars,
+                'payment_method': method,
+                'amount': float(cp.amount),
+                'account_name': cp.cash_account.name if cp.cash_account else 'Direct Advance',
+                'reference_no': cp.reference_no or '',
+                'recorded_by': cp.recorded_by.username if cp.recorded_by else '',
+                'can_delete': False,
+            })
+
+        # 2. Finance Entries - Credits (Manual Income)
+        fe_in_qs = FinanceEntry.objects.filter(entry_date=target_date, entry_type='credit').select_related(
+            'account', 'created_by'
+        ).order_by('created_at', 'id')
+        for fe in fe_in_qs:
+            method = fe.payment_method or normalize_method('', fe.account)
+            if method_filter and method_filter != 'all' and method.lower() != method_filter:
+                continue
+            incomes.append({
+                'id': f"fe-{fe.pk}",
+                'raw_id': fe.pk,
+                'source_type': 'manual_income',
+                'date': target_date.strftime('%d.%m.%Y'),
+                'iso_date': str(target_date),
+                'particulars': fe.description or fe.category or 'Income',
+                'payment_method': method,
+                'amount': float(fe.amount),
+                'account_name': fe.account.name if fe.account else '',
+                'reference_no': fe.reference_no or '',
+                'recorded_by': fe.created_by.username if fe.created_by else '',
+                'can_delete': True,
+            })
+
+        # 3. Vendor Payments (Expenses)
+        vp_qs = VendorPayment.objects.filter(payment_date=target_date).select_related(
+            'out_job__supplier', 'cash_account', 'recorded_by'
+        ).order_by('created_at', 'id')
+        for vp in vp_qs:
+            job = vp.out_job
+            particulars = (job.supplier.name if job and job.supplier else (job.vendor if job else '')) or (job.job_number if job else 'Vendor Payment')
+            method = normalize_method(vp.method, vp.cash_account)
+            if method_filter and method_filter != 'all' and method.lower() != method_filter:
+                continue
+            expenses.append({
+                'id': f"vp-{vp.pk}",
+                'raw_id': vp.pk,
+                'source_type': 'vendor_payment',
+                'date': target_date.strftime('%d.%m.%Y'),
+                'iso_date': str(target_date),
+                'particulars': particulars,
+                'payment_method': method,
+                'amount': float(vp.amount),
+                'account_name': vp.cash_account.name if vp.cash_account else 'Direct Settlement',
+                'reference_no': vp.reference_no or '',
+                'recorded_by': vp.recorded_by.username if vp.recorded_by else '',
+                'can_delete': False,
+            })
+
+        # 4. Finance Entries - Debits / Expenses (Manual Expenses)
+        fe_ex_qs = FinanceEntry.objects.filter(entry_date=target_date, entry_type__in=('expense', 'debit')).select_related(
+            'account', 'supplier', 'created_by'
+        ).order_by('created_at', 'id')
+        for fe in fe_ex_qs:
+            method = fe.payment_method or normalize_method('', fe.account)
+            if method_filter and method_filter != 'all' and method.lower() != method_filter:
+                continue
+            particulars = fe.description or (fe.supplier.name if fe.supplier else '') or fe.category or 'Expense'
+            expenses.append({
+                'id': f"fe-{fe.pk}",
+                'raw_id': fe.pk,
+                'source_type': 'manual_expense',
+                'date': target_date.strftime('%d.%m.%Y'),
+                'iso_date': str(target_date),
+                'particulars': particulars,
+                'payment_method': method,
+                'amount': float(fe.amount),
+                'account_name': fe.account.name if fe.account else '',
+                'reference_no': fe.reference_no or '',
+                'recorded_by': fe.created_by.username if fe.created_by else '',
+                'can_delete': True,
+            })
+
+        for idx, inc in enumerate(incomes, start=1):
+            inc['sno'] = idx
+        for idx, exp in enumerate(expenses, start=1):
+            exp['sno'] = idx
+
+        total_income = sum(item['amount'] for item in incomes)
+        total_expenses = sum(item['amount'] for item in expenses)
+        net_earned = total_income - total_expenses
+
+        cash_income = sum(item['amount'] for item in incomes if item['payment_method'] == 'Cash')
+        gpay_income = sum(item['amount'] for item in incomes if item['payment_method'] == 'GPay')
+        cash_expense = sum(item['amount'] for item in expenses if item['payment_method'] == 'Cash')
+        gpay_expense = sum(item['amount'] for item in expenses if item['payment_method'] == 'GPay')
+
+        return Response({
+            'date': target_date.isoformat(),
+            'date_display': target_date.strftime('%d.%m.%Y'),
+            'incomes': incomes,
+            'expenses': expenses,
+            'total_income': round(total_income, 2),
+            'total_expenses': round(total_expenses, 2),
+            'net_earned': round(net_earned, 2),
+            'summary': {
+                'cash_income': round(cash_income, 2),
+                'gpay_income': round(gpay_income, 2),
+                'cash_expense': round(cash_expense, 2),
+                'gpay_expense': round(gpay_expense, 2),
+                'net_cash': round(cash_income - cash_expense, 2),
+                'net_gpay': round(gpay_income - gpay_expense, 2),
+            }
+        })
+
+    def create(self, request):
+        import uuid
+        from decimal import Decimal, InvalidOperation
+        from .services import record_finance_entry, resolve_cash_account_for_method
+
+        data = request.data
+        entry_type = (data.get('entry_type') or 'income').strip().lower()
+        if entry_type not in ('income', 'expense', 'credit', 'debit'):
+            return Response({'entry_type': 'Entry type must be income or expense.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        particulars = (data.get('particulars') or data.get('description') or '').strip()
+        if not particulars:
+            return Response({'particulars': 'Particulars / description is required.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        raw_amount = data.get('amount')
+        try:
+            amount = Decimal(str(raw_amount))
+            if amount <= 0:
+                raise ValueError
+        except (ValueError, TypeError, InvalidOperation):
+            return Response({'amount': 'Amount must be a positive number.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        raw_method = (data.get('payment_method') or 'Cash').strip().lower()
+        if 'gpay' in raw_method or 'upi' in raw_method or 'bank' in raw_method:
+            payment_method = 'GPay'
+        elif 'cash' in raw_method or 'petty' in raw_method:
+            payment_method = 'Cash'
+        else:
+            return Response({'payment_method': 'Payment method must be either Cash or GPay.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        account = resolve_cash_account_for_method(payment_method)
+        if not account:
+            return Response({'payment_method': 'Could not resolve cash or bank account for this payment method.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        date_val = data.get('date') or data.get('entry_date')
+        if date_val:
+            from datetime import datetime
+            parsed_date = None
+            for fmt in ('%Y-%m-%d', '%d.%m.%Y', '%d-%m-%Y'):
+                try:
+                    parsed_date = datetime.strptime(str(date_val).strip(), fmt).date()
+                    break
+                except ValueError:
+                    pass
+            entry_date = parsed_date or timezone.localdate()
+        else:
+            entry_date = timezone.localdate()
+
+        finance_entry_type = 'credit' if entry_type in ('income', 'credit') else 'expense'
+        request_key = uuid.uuid4()
+
+        values = {
+            'entry_type': finance_entry_type,
+            'amount': amount,
+            'entry_date': entry_date,
+            'account': account,
+            'description': particulars,
+            'payment_method': payment_method,
+            'category': data.get('category') or None,
+            'reference_no': data.get('reference_no') or None,
+            'request_key': request_key,
+        }
+
+        try:
+            entry, created = record_finance_entry(values, request.user)
+        except DjangoValidationError as exc:
+            return Response(getattr(exc, 'message_dict', None) or exc.messages, status=status.HTTP_400_BAD_REQUEST)
+
+        return Response({
+            'id': f"fe-{entry.pk}",
+            'raw_id': entry.pk,
+            'entry_type': entry_type,
+            'particulars': entry.description,
+            'amount': float(entry.amount),
+            'payment_method': entry.payment_method,
+            'date': str(entry.entry_date),
+            'account_name': entry.account.name if entry.account else '',
+        }, status=status.HTTP_201_CREATED)
+
+    def destroy(self, request, pk=None):
+        from .services import delete_finance_entry
+        raw_id = str(pk)
+        if raw_id.startswith('fe-'):
+            raw_id = raw_id[3:]
+        try:
+            entry_id = int(raw_id)
+        except (ValueError, TypeError):
+            return Response({'error': 'Invalid entry ID.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            delete_finance_entry(entry_id, request.user)
+            return Response({'success': True, 'message': 'Entry deleted and finance ledger updated.'}, status=status.HTTP_200_OK)
+        except FinanceEntry.DoesNotExist:
+            return Response({'error': 'Entry not found.'}, status=status.HTTP_404_NOT_FOUND)
+        except DjangoValidationError as exc:
+            return Response(getattr(exc, 'message_dict', None) or exc.messages, status=status.HTTP_400_BAD_REQUEST)
 
 
 class NotificationViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet):

@@ -32,7 +32,7 @@ export function PaymentCreateForm({ kind, pending, error, onClose, onSave }: {
   const [amount, setAmount] = useState('')
   const [paymentType, setPaymentType] = useState('payment')
   const [paymentDate, setPaymentDate] = useState(today)
-  const [method, setMethod] = useState('')
+  const [method, setMethod] = useState('Cash')
   const [referenceNo, setReferenceNo] = useState('')
   const [cashAccount, setCashAccount] = useState('')
   const [validation, setValidation] = useState('')
@@ -48,20 +48,23 @@ export function PaymentCreateForm({ kind, pending, error, onClose, onSave }: {
     `₹${Number(option.balance).toFixed(2)} ${vendor ? 'owed' : 'due'}`,
   ].filter(Boolean).join(' — ')
 
+  const accounts = options.data?.cash_accounts || []
+  const pettyAccount = accounts.find((a: any) => (a as any).account_type === 'petty' || a.name.toLowerCase().includes('petty') || a.name.toLowerCase().includes('cash'))
+  const bankAccount = accounts.find((a: any) => (a as any).account_type === 'net_bank' || a.name.toLowerCase().includes('bank') || a.name.toLowerCase().includes('upi'))
+
+  const defaultAccountForMethod = (m: string) => {
+    if (m === 'GPay') return bankAccount ? String(bankAccount.id) : (accounts[0] ? String(accounts[0].id) : '')
+    return pettyAccount ? String(pettyAccount.id) : (accounts[0] ? String(accounts[0].id) : '')
+  }
+
+  const effectiveCashAccount = cashAccount || defaultAccountForMethod(method)
+
   const handleMethodChange = (newMethod: string) => {
     setMethod(newMethod)
-    const accounts = options.data?.cash_accounts || []
-    if (accounts.length > 0) {
-      if (newMethod.toLowerCase().includes('god')) {
-        const godAcc = accounts.find((a: any) => (a as any).account_type === 'first_payment' || a.name.toLowerCase().includes('god'))
-        if (godAcc) setCashAccount(String(godAcc.id))
-      } else if (newMethod.toLowerCase().includes('petty') || newMethod.toLowerCase().includes('cash')) {
-        const pettyAcc = accounts.find((a: any) => (a as any).account_type === 'petty' || a.name.toLowerCase().includes('petty'))
-        if (pettyAcc) setCashAccount(String(pettyAcc.id))
-      } else if (newMethod.toLowerCase().includes('upi') || newMethod.toLowerCase().includes('bank') || newMethod.toLowerCase().includes('neft') || newMethod.toLowerCase().includes('cheque') || newMethod.toLowerCase().includes('card')) {
-        const bankAcc = accounts.find((a: any) => (a as any).account_type === 'net_bank' || a.name.toLowerCase().includes('bank'))
-        if (bankAcc) setCashAccount(String(bankAcc.id))
-      }
+    if (newMethod === 'GPay' && bankAccount) {
+      setCashAccount(String(bankAccount.id))
+    } else if (newMethod === 'Cash' && pettyAccount) {
+      setCashAccount(String(pettyAccount.id))
     }
   }
 
@@ -70,8 +73,8 @@ export function PaymentCreateForm({ kind, pending, error, onClose, onSave }: {
     if (!job) { setValidation('Select a job first.'); return }
     if (!Number.isFinite(Number(amount)) || Number(amount) <= 0) { setValidation('Enter an amount greater than zero.'); return }
     if (Number(amount) > Number(job.balance)) { setValidation('Amount cannot exceed the outstanding balance.'); return }
-    if (vendor && cashAccount) {
-      const chosen = (options.data?.cash_accounts || []).find((a) => String(a.id) === cashAccount)
+    if (vendor && effectiveCashAccount) {
+      const chosen = (options.data?.cash_accounts || []).find((a) => String(a.id) === effectiveCashAccount)
       if (chosen && chosen.name.toLowerCase().includes('god')) {
         setValidation("First Payment (God's Account) is a sacred reserve and cannot be used for vendor payouts.")
         return
@@ -81,7 +84,7 @@ export function PaymentCreateForm({ kind, pending, error, onClose, onSave }: {
     onSave({
       ...(vendor ? { out_job: job.id } : { job_type: job.kind, job_id: job.id, payment_type: paymentType }),
       amount, payment_date: paymentDate, method, reference_no: referenceNo,
-      ...(cashAccount ? { cash_account: Number(cashAccount) } : {}),
+      ...(effectiveCashAccount ? { cash_account: Number(effectiveCashAccount) } : {}),
     })
   }
 
@@ -108,20 +111,15 @@ export function PaymentCreateForm({ kind, pending, error, onClose, onSave }: {
           <MenuItem value="advance">Advance</MenuItem><MenuItem value="payment">Payment</MenuItem><MenuItem value="balance">Balance payment</MenuItem>
         </TextField>}
         <TextField label="Payment date" type="date" value={paymentDate} onChange={(event) => setPaymentDate(event.target.value)} required slotProps={{ inputLabel: { shrink: true } }} />
-        <TextField select label="Method" value={method} onChange={(event) => handleMethodChange(event.target.value)}>
-          <MenuItem value="Petty Cash">💵 Petty Cash</MenuItem>
-          <MenuItem value="UPI / GPay">📱 UPI / GPay</MenuItem>
-          <MenuItem value="Net Banking / NEFT">🏦 Net Banking / NEFT</MenuItem>
-          {!vendor && <MenuItem value="First Payment to God">🙏 First Payment to God (Sacred Reserve)</MenuItem>}
-          <MenuItem value="Cheque">📄 Cheque</MenuItem>
-          <MenuItem value="Card">💳 Card</MenuItem>
+        <TextField select label="Payment Mode" value={method} onChange={(event) => handleMethodChange(event.target.value)}>
+          <MenuItem value="Cash">💵 Cash</MenuItem>
+          <MenuItem value="GPay">📱 GPay</MenuItem>
         </TextField>
         <TextField label="Reference number" value={referenceNo} onChange={(event) => setReferenceNo(event.target.value)} />
-        <TextField select label="Cash account (optional)" value={cashAccount} onChange={(event) => setCashAccount(event.target.value)}>
-          <MenuItem value="">Auto-select based on method</MenuItem>
+        <TextField select label="Deposit / Pay from Account" value={effectiveCashAccount} onChange={(event) => setCashAccount(event.target.value)}>
           {(options.data?.cash_accounts || []).map((account: any) => (
             <MenuItem key={account.id} value={String(account.id)}>
-              {account.account_type === 'first_payment' || account.name.toLowerCase().includes('god') ? '🙏 ' : account.name.toLowerCase().includes('petty') ? '💵 ' : '💳 '}
+              {account.account_type === 'first_payment' || account.name.toLowerCase().includes('god') ? '🙏 ' : account.account_type === 'petty' || account.name.toLowerCase().includes('petty') ? '💵 ' : '💳 '}
               {account.name}
             </MenuItem>
           ))}

@@ -19,6 +19,7 @@ import { resources } from './config/resources'
 import { QuotationPage } from './pages/QuotationPage'
 import { TeamAccessPage } from './pages/TeamAccessPage'
 import { FinancePage } from './pages/FinancePage'
+import { DayBookPage } from './pages/DayBookPage'
 import { CompanySettingsPage } from './pages/CompanySettingsPage'
 import { InvoiceManagementPage } from './pages/InvoiceManagementPage'
 
@@ -61,7 +62,7 @@ function DefaultLanding() {
   const accessible = [
     ['followups', '/enquiries'], ['quotations', '/quotations'], ['pipeline', '/pipeline'], ['injobs', '/in-jobs'],
     ['outjobs', '/out-jobs'], ['delivery', '/deliveries'], ['accounts', '/invoices'],
-    ['finance', '/finance'], ['cash', '/finance'], ['customers', '/customers'], ['suppliers', '/suppliers'],
+    ['finance', '/finance'], ['daybook', '/daybook'], ['cash', '/finance'], ['customers', '/customers'], ['suppliers', '/suppliers'],
     ['stock', '/stock'], ['machine', '/machines'], ['wastage', '/wastage'],
     ['reports', '/reports'], ['company_settings', '/company-settings'], ['users', '/team-access'], ['permissions', '/team-access'],
     ['notifications', '/notifications'],
@@ -83,6 +84,7 @@ export function App() {
         <Route path="team-access" element={<TeamAccessRoute />} />
         <Route path="follow-ups" element={<Navigate to="/enquiries" replace />} />
         <Route path="finance" element={<ModuleRoute permission="finance"><FinancePage /></ModuleRoute>} />
+        <Route path="daybook" element={<ModuleRoute permission="finance"><DayBookPage /></ModuleRoute>} />
         <Route path="customer-payments/*" element={<Navigate to="/finance" replace />} />
         <Route path="vendor-payments/*" element={<Navigate to="/finance" replace />} />
         <Route path="cash-transfers/*" element={<Navigate to="/finance" replace />} />

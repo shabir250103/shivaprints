@@ -151,7 +151,7 @@ export function RecordDialog({ open, title, fields: rawFields, record, pending, 
       return [key, value]
     }).filter(([key, value]) => {
       // Posted payments are audit totals derived from payments; do not submit on edit
-      if (record && ['advance', 'vendor_advance', 'payment_status', 'vendor_payment_status'].includes(key)) {
+      if (record && ['payment_status', 'vendor_payment_status'].includes(key)) {
         return false
       }
       if (value !== '' && value !== null && !(Array.isArray(value) && value.length === 0)) return true

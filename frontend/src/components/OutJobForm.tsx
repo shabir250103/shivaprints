@@ -33,14 +33,14 @@ function initial(row?: ApiRecord): Values {
     remarks: String(row?.remarks || ''),
     total_amount: String(row?.total_amount ?? '0'),
     advance: String(row?.advance ?? '0'),
-    customer_payment_method: String(row?.customer_payment_method || row?.payment_method || 'Petty Cash'),
+    customer_payment_method: String(row?.customer_payment_method || row?.payment_method || 'Cash'),
     expenses: String(row?.expenses ?? '0'),
     payment_status: String(row?.payment_status || 'unpaid'),
     invoice_no: String(row?.invoice_no || ''),
     gst_percent: String(row?.gst_percent ?? '18'),
     vendor_total_payment: String(row?.vendor_total_payment ?? '0'),
     vendor_advance: String(row?.vendor_advance ?? '0'),
-    vendor_payment_method: String(row?.vendor_payment_method || 'Petty Cash'),
+    vendor_payment_method: String(row?.vendor_payment_method || 'Cash'),
     vendor_payment_status: String(row?.vendor_payment_status || 'unpaid'),
   }
 }
@@ -86,7 +86,7 @@ export function OutJobForm({ row, pending, error, onClose, onSave, dialog = fals
     Object.entries(values).forEach(([key, value]) => {
       // Posted customer/vendor advances are ledger-backed. They must be changed
       // through the Record Payment workflow, not by saving the job form.
-      if (row && ['advance', 'vendor_advance', 'payment_status', 'vendor_payment_status', 'customer_payment_method', 'vendor_payment_method'].includes(key)) return
+      if (row && ['payment_status', 'vendor_payment_status'].includes(key)) return
       if (key === 'customer' || key === 'supplier') {
         if (value) payload[key] = Number(value)
         else if (row) payload[key] = null
@@ -158,12 +158,9 @@ export function OutJobForm({ row, pending, error, onClose, onSave, dialog = fals
       {admin && <>
         <Section title="Finance (Admin Only)">
           {money('total_amount', 'Total Amount')}{money('advance', 'Advance')}
-          {amount('advance') > 0 && select('customer_payment_method', 'Cust. Advance Method', [
-            { value: 'Petty Cash', label: '💵 Petty Cash' },
-            { value: 'UPI', label: '📱 UPI / GPay / Online' },
-            { value: 'Net Banking', label: '🏦 Net Banking / NEFT' },
-            { value: "God's Account", label: "🙏 First Payment to God (Sacred Reserve)" },
-            { value: 'Cheque', label: '📄 Cheque' },
+          {amount('advance') > 0 && select('customer_payment_method', 'Cust. Payment Mode', [
+            { value: 'Cash', label: '💵 Cash' },
+            { value: 'GPay', label: '📱 GPay' },
           ])}
           <TextField label="Balance" value={customerBalance.toFixed(2)} size="small" slotProps={{ input: { readOnly: true } }} />
           {money('expenses', 'Expenses')}
@@ -173,11 +170,9 @@ export function OutJobForm({ row, pending, error, onClose, onSave, dialog = fals
         </Section>
         <Section title="Supplier Payment (Admin Only)">
           {money('vendor_total_payment', 'Total Payment (to Supplier)')}{money('vendor_advance', 'Advance (to Supplier)')}
-          {amount('vendor_advance') > 0 && select('vendor_payment_method', 'Supplier Advance Method', [
-            { value: 'Petty Cash', label: '💵 Petty Cash' },
-            { value: 'Net Banking', label: '🏦 Net Banking / Bank Transfer' },
-            { value: 'UPI', label: '📱 UPI / GPay' },
-            { value: 'Cheque', label: '📄 Cheque' },
+          {amount('vendor_advance') > 0 && select('vendor_payment_method', 'Supplier Payment Mode', [
+            { value: 'Cash', label: '💵 Cash' },
+            { value: 'GPay', label: '📱 GPay' },
           ])}
           <TextField label="Balance (Owed to Supplier)" value={supplierBalance.toFixed(2)} size="small" slotProps={{ input: { readOnly: true } }} />
            <TextField label="Supplier Payment Status" value={paymentLabel(amount('vendor_advance'), amount('vendor_total_payment'))} slotProps={{ input: { readOnly: true } }} helperText="Calculated from recorded payments." />

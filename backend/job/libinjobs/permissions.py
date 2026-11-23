@@ -18,7 +18,7 @@ MODULE_BY_BASENAME = {
     'department': 'users',
     'branch': 'users',
     'modulepermissionoverride': 'permissions', 'dashboard': 'dashboard', 'report': 'reports',
-    'companysettings': 'company_settings',
+    'companysettings': 'company_settings', 'daybook': 'finance',
 }
 
 

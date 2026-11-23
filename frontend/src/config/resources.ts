@@ -67,6 +67,7 @@ export const resources: Record<string, ResourceConfig> = {
       { key: 'printing_status', label: 'Printing', kind: 'status' },
       { key: 'finishing_status', label: 'Finishing', kind: 'status' },
       { key: 'designer_display', label: 'Designer' }, { key: 'printing_operator_display', label: 'Printing Operator' },
+      { key: 'wastage_count', label: 'Wastage' }, { key: 'wastage_operator_display', label: 'Wastage Done By' },
     ],
     fields: [
       { name: 'customer_name', label: 'Customer name', required: true }, { name: 'contact_number', label: 'Contact number' },
@@ -83,13 +84,10 @@ export const resources: Record<string, ResourceConfig> = {
       { name: 'finishing_status', label: 'Finishing status', type: 'select', options: productionStatuses, defaultValue: 'pending' },
       { name: 'total_amount', label: 'Total amount (₹)', type: 'number', defaultValue: 0 },
       { name: 'advance', label: 'Advance payment (₹)', type: 'number', defaultValue: 0 },
-      { name: 'payment_method', label: 'Payment Method', type: 'select', options: [
-        { label: '💵 Petty Cash', value: 'Petty Cash' },
-        { label: '📱 UPI / GPay / Online', value: 'UPI' },
-        { label: '🏦 Net Banking / NEFT', value: 'Net Banking' },
-        { label: "🙏 First Payment to God (Sacred Reserve)", value: "God's Account" },
-        { label: '📄 Cheque', value: 'Cheque' },
-      ], defaultValue: 'Petty Cash' },
+      { name: 'payment_method', label: 'Payment Mode', type: 'select', options: [
+        { label: '💵 Cash', value: 'Cash' },
+        { label: '📱 GPay', value: 'GPay' },
+      ], defaultValue: 'Cash' },
       { name: 'expenses', label: 'Expenses (₹)', type: 'number', defaultValue: 0 },
       { name: 'remarks', label: 'Remarks', type: 'textarea' },
     ],
@@ -127,13 +125,10 @@ export const resources: Record<string, ResourceConfig> = {
       ], defaultValue: 'pending' },
       { name: 'total_amount', label: 'Customer total (₹)', type: 'number', defaultValue: 0 },
       { name: 'advance', label: 'Customer advance (₹)', type: 'number', defaultValue: 0 },
-      { name: 'payment_method', label: 'Customer Payment Method', type: 'select', options: [
-        { label: '💵 Petty Cash', value: 'Petty Cash' },
-        { label: '📱 UPI / GPay / Online', value: 'UPI' },
-        { label: '🏦 Net Banking / NEFT', value: 'Net Banking' },
-        { label: "🙏 First Payment to God (Sacred Reserve)", value: "God's Account" },
-        { label: '📄 Cheque', value: 'Cheque' },
-      ], defaultValue: 'Petty Cash' },
+      { name: 'payment_method', label: 'Payment Mode', type: 'select', options: [
+        { label: '💵 Cash', value: 'Cash' },
+        { label: '📱 GPay', value: 'GPay' },
+      ], defaultValue: 'Cash' },
       { name: 'vendor_total_payment', label: 'Vendor total (₹)', type: 'number', defaultValue: 0 },
       { name: 'vendor_advance', label: 'Vendor advance (₹)', type: 'number', defaultValue: 0 },
       { name: 'expenses', label: 'Expenses (₹)', type: 'number', defaultValue: 0 },
@@ -295,9 +290,13 @@ export const resources: Record<string, ResourceConfig> = {
     title: 'Wastage', singular: 'Wastage record', permission: 'wastage', endpoint: '/wastage/',
     description: 'Capture production loss and identify recurring process issues.',
     columns: [
-      { key: 'wastage_date', label: 'Date', kind: 'date' }, { key: 'wastage_type', label: 'Type', kind: 'status' },
-      { key: 'quantity', label: 'Quantity' }, { key: 'reason', label: 'Reason' },
-      { key: 'machine', label: 'Machine ID' }, { key: 'in_job', label: 'In job ID' },
+      { key: 'wastage_date', label: 'Date', kind: 'date' },
+      { key: 'in_job_number', label: 'Job No.' },
+      { key: 'wastage_type', label: 'Type', kind: 'status' },
+      { key: 'quantity', label: 'Wastage Qty' },
+      { key: 'machine_name', label: 'Machine' },
+      { key: 'reason', label: 'Reason / Done by' },
+      { key: 'recorded_by_display', label: 'Logged by' },
     ],
     fields: [
       { name: 'wastage_date', label: 'Date', type: 'date' }, { name: 'wastage_type', label: 'Type', type: 'select', required: true, options: [
@@ -346,7 +345,7 @@ export const resources: Record<string, ResourceConfig> = {
     ],
   },
   'vendor-payments': {
-    title: 'Vendor Payments', singular: 'Vendor payment', permission: 'finance', endpoint: '/vendor-payments/', createOnly: true,
+    title: 'Vendor Payments', singular: 'Vendor payment', permission: 'finance', endpoint: '/vendor-payments/', createOnly: false,
     description: 'Post payments to production vendors and update cash balances.',
     columns: [
       { key: 'payment_date', label: 'Date', kind: 'date' }, { key: 'supplier_name', label: 'Supplier' }, { key: 'job_number', label: 'Out job' },

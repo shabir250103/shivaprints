@@ -22,6 +22,7 @@ import SearchRounded from '@mui/icons-material/SearchRounded'
 import LogoutRounded from '@mui/icons-material/LogoutRounded'
 import FollowTheSignsRounded from '@mui/icons-material/FollowTheSignsRounded'
 import AccountBalanceWalletRounded from '@mui/icons-material/AccountBalanceWalletRounded'
+import MenuBookRounded from '@mui/icons-material/MenuBookRounded'
 import PaymentsRounded from '@mui/icons-material/PaymentsRounded'
 import BusinessRounded from '@mui/icons-material/BusinessRounded'
 import { useAuth } from '../auth/AuthContext'
@@ -40,6 +41,7 @@ const nav = [
   { label: 'Job Board', path: '/job-board', permission: 'jobboard', icon: AssignmentTurnedInRounded },
   { label: 'Deliveries', path: '/deliveries', permission: 'delivery', icon: LocalShippingRounded },
   { label: 'Invoices', path: '/invoices', permission: 'accounts', icon: ReceiptLongRounded },
+  { label: 'Day Book', path: '/daybook', permission: 'finance', icon: MenuBookRounded },
   { label: 'Finance', path: '/finance', permission: 'finance', icon: AccountBalanceWalletRounded },
   { label: 'Customers', path: '/customers', permission: 'customers', icon: GroupsRounded },
   { label: 'Suppliers', path: '/suppliers', permission: 'suppliers', icon: GroupsRounded },

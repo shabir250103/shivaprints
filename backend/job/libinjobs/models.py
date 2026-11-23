@@ -355,6 +355,7 @@ class InJob(NumberedJobModel):
     counter_click_count = models.PositiveBigIntegerField(default=0)
     wastage_count = models.PositiveIntegerField(default=0)
     wastage_operator = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, related_name='wastage_in_jobs', null=True, blank=True)
+    is_machine_wastage = models.BooleanField(default=False)
     printer = models.ForeignKey(Machine, on_delete=models.SET_NULL, related_name='printed_jobs', null=True, blank=True)
     designer = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, related_name='designed_in_jobs', null=True, blank=True)
     printing_operator = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, related_name='printing_in_jobs', null=True, blank=True)
@@ -402,6 +403,14 @@ class InJob(NumberedJobModel):
     @property
     def current_count(self):
         return self.morning_count + self.counter_click_count
+
+    @property
+    def wastage_operator_display(self):
+        if self.is_machine_wastage:
+            return 'Machine Generated'
+        if self.wastage_operator:
+            return self.wastage_operator.get_full_name() or self.wastage_operator.username
+        return ''
 
     @staticmethod
     def calculate_click_count(sheet_count, side_mode):
@@ -1119,6 +1128,7 @@ class FinanceEntry(TimeStampedModel):
     supplier = models.ForeignKey(Supplier, on_delete=models.PROTECT, blank=True, null=True)
     category = models.CharField(max_length=100, blank=True, null=True)
     description = models.CharField(max_length=255)
+    payment_method = models.CharField(max_length=50, blank=True, default='')
     reference_no = models.CharField(max_length=100, blank=True, null=True)
     request_key = models.UUIDField(unique=True)
     cash_transaction = models.OneToOneField(CashTransaction, on_delete=models.PROTECT)

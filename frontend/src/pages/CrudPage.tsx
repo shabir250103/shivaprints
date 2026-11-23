@@ -252,7 +252,10 @@ export function CrudPage({ resourceKey, embedded = false }: { resourceKey: strin
   const deleteMutation = useMutation({
     mutationFn: async (id: number) => api.delete(`${config.endpoint}${id}/`),
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ['resource', config.endpoint] })
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['resource'] }),
+        queryClient.invalidateQueries({ queryKey: ['dashboard'] }),
+      ])
       setSaveError('')
     },
     onError: (error) => setSaveError(apiError(error)),

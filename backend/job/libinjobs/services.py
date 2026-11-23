@@ -199,7 +199,7 @@ def resolve_cash_account_for_method(method='', allow_god_account=True):
     return CashAccount.objects.filter(is_active=True).first()
 
 
-def post_opening_advances(job, user, advances, cash_account=None, method='Opening advance', vendor_cash_account=None, vendor_method=None):
+def post_opening_advances(job, user, advances, cash_account=None, method='Cash', vendor_cash_account=None, vendor_method=None):
     customer_advance, vendor_advance = advances
     option = getattr(job, 'payment_option', None)
     if not cash_account:
@@ -273,6 +273,8 @@ def convert_pipeline_to_in_job(pipeline_job, user, **overrides):
     advances = initialize_job_finance(values)
     job = InJob.objects.create(**values)
     post_opening_advances(job, user, advances)
+    deduct_stock_for_in_job(job, user=user)
+    sync_wastage_record_for_in_job(job, user=user)
     if assigned_users:
         job.assigned_users.set(assigned_users)
     if department:
@@ -389,6 +391,172 @@ def adjust_stock(stock_item, movement_type, quantity, reason, user, **job_links)
     )
 
 
+def resolve_stock_item_for_in_job(stock_item=None, gsm=None, paper_type=None, paper_size=None):
+    if stock_item:
+        if isinstance(stock_item, StockItem):
+            return stock_item
+        found = StockItem.objects.filter(pk=stock_item).first()
+        if found:
+            return found
+    candidates = StockItem.active.all()
+    if gsm:
+        try:
+            gsm_int = int(gsm)
+            candidates_gsm = candidates.filter(gsm=gsm_int)
+            if paper_size:
+                matched = candidates_gsm.filter(size__iexact=str(paper_size).strip()).first()
+                if matched:
+                    return matched
+            if paper_type:
+                matched = candidates_gsm.filter(name__icontains=str(paper_type).strip()).first()
+                if matched:
+                    return matched
+            matched = candidates_gsm.first()
+            if matched:
+                return matched
+        except (ValueError, TypeError):
+            pass
+    if paper_type:
+        pt = str(paper_type).strip()
+        matched = candidates.filter(name__iexact=pt).first() or candidates.filter(name__icontains=pt).first()
+        if matched:
+            return matched
+    return None
+
+
+@transaction.atomic
+def deduct_stock_for_in_job(job, user=None):
+    from django.db.models import Sum
+    from django.contrib.auth import get_user_model
+    if not job or job.printing_status == InJob.ProductionStatus.CANCELLED:
+        return
+    stock = job.stock_item or resolve_stock_item_for_in_job(
+        stock_item=job.stock_item_id, gsm=job.gsm, paper_type=job.paper_type, paper_size=job.paper_size
+    )
+    if not stock:
+        return
+    if not job.stock_item_id:
+        job.stock_item = stock
+        job.save(update_fields=('stock_item',))
+
+    qty = Decimal(job.quantity or 1)
+    if qty <= 0:
+        return
+
+    acting_user = user or job.created_by or get_user_model().objects.filter(is_superuser=True).first()
+    if not acting_user:
+        return
+
+    out_qty = StockMovement.objects.filter(
+        in_job=job, stock_item=stock, movement_type=StockMovement.MovementType.OUT
+    ).aggregate(total=Sum('quantity'))['total'] or Decimal('0')
+    in_qty = StockMovement.objects.filter(
+        in_job=job, stock_item=stock, movement_type=StockMovement.MovementType.IN
+    ).aggregate(total=Sum('quantity'))['total'] or Decimal('0')
+    current_deducted = out_qty - in_qty
+
+    net_needed = qty - current_deducted
+    branch_kwargs = {'branch': job.branch} if getattr(job, 'branch', None) else {}
+    if net_needed > 0:
+        adjust_stock(
+            stock, StockMovement.MovementType.OUT, net_needed,
+            f'Used for In Job {job.job_number}', user=acting_user,
+            in_job=job, **branch_kwargs,
+        )
+    elif net_needed < 0:
+        adjust_stock(
+            stock, StockMovement.MovementType.IN, abs(net_needed),
+            f'Stock adjusted for In Job {job.job_number}', user=acting_user,
+            in_job=job, **branch_kwargs,
+        )
+
+
+@transaction.atomic
+def restore_stock_for_in_job(job, user=None):
+    from django.db.models import Sum
+    from django.contrib.auth import get_user_model
+    if not job:
+        return
+    stock = job.stock_item
+    if not stock:
+        return
+
+    acting_user = user or job.created_by or get_user_model().objects.filter(is_superuser=True).first()
+    if not acting_user:
+        return
+
+    out_qty = StockMovement.objects.filter(
+        in_job=job, stock_item=stock, movement_type=StockMovement.MovementType.OUT
+    ).aggregate(total=Sum('quantity'))['total'] or Decimal('0')
+    in_qty = StockMovement.objects.filter(
+        in_job=job, stock_item=stock, movement_type=StockMovement.MovementType.IN
+    ).aggregate(total=Sum('quantity'))['total'] or Decimal('0')
+    net_deducted = out_qty - in_qty
+    if net_deducted > 0:
+        branch_kwargs = {'branch': job.branch} if getattr(job, 'branch', None) else {}
+        adjust_stock(
+            stock, StockMovement.MovementType.IN, net_deducted,
+            f'Restored from cancelled/deleted In Job {job.job_number}', user=acting_user,
+            in_job=job, **branch_kwargs,
+        )
+
+
+@transaction.atomic
+def sync_wastage_record_for_in_job(job, user=None):
+    from django.contrib.auth import get_user_model
+    from .models import WastageRecord
+
+    if not job or job.printing_status == InJob.ProductionStatus.CANCELLED:
+        WastageRecord.objects.filter(in_job=job).delete()
+        return
+
+    wastage_qty = Decimal(job.wastage_count or 0)
+    if wastage_qty <= 0:
+        WastageRecord.objects.filter(in_job=job).delete()
+        return
+
+    acting_user = user or getattr(job, 'created_by', None) or get_user_model().objects.filter(is_superuser=True).first()
+    if not acting_user:
+        return
+
+    is_machine = getattr(job, 'is_machine_wastage', False)
+    wastage_type = WastageRecord.WastageType.MACHINE if is_machine else WastageRecord.WastageType.PRINT
+    mach_name = job.machine.name if job.machine else 'Machine'
+
+    if is_machine:
+        reason = f"Machine Generated wastage ({mach_name}) for {job.job_number}"
+    elif job.wastage_operator:
+        op_name = job.wastage_operator.get_full_name() or job.wastage_operator.username
+        reason = f"Wastage by {op_name} for {job.job_number}"
+    else:
+        reason = f"Wastage for {job.job_number}"
+
+    record = WastageRecord.objects.filter(in_job=job).first()
+    if record:
+        record.quantity = wastage_qty
+        record.wastage_type = wastage_type
+        record.machine = job.machine
+        record.stock_item = job.stock_item
+        record.branch = job.branch
+        record.wastage_date = getattr(job, 'job_date', timezone.localdate())
+        record.reason = reason
+        if job.wastage_operator:
+            record.recorded_by = job.wastage_operator
+        record.save()
+    else:
+        WastageRecord.objects.create(
+            branch=job.branch,
+            wastage_type=wastage_type,
+            quantity=wastage_qty,
+            machine=job.machine,
+            stock_item=job.stock_item,
+            in_job=job,
+            wastage_date=getattr(job, 'job_date', timezone.localdate()),
+            reason=reason,
+            recorded_by=job.wastage_operator or acting_user,
+        )
+
+
 @transaction.atomic
 def change_machine_status(machine, new_status, reason, user):
     machine = Machine.objects.select_for_update().get(pk=machine.pk)
@@ -430,6 +598,8 @@ def record_finance_entry(values, user):
                 return existing
             if not account.is_active:
                 raise ValidationError({'account': 'This account is inactive.'})
+            if not values.get('payment_method'):
+                values['payment_method'] = 'GPay' if account.account_type == CashAccount.AccountType.NET_BANK else 'Cash'
             cash = _post_cash(account, 'credit' if values['entry_type'] == 'credit' else 'debit',
                               values['amount'], values['description'], user, values.get('entry_date', timezone.localdate()))
             entry = FinanceEntry.objects.create(**values, cash_transaction=cash, created_by=user)
@@ -439,6 +609,25 @@ def record_finance_entry(values, user):
         if existing:
             return existing
         raise
+
+
+def delete_finance_entry(entry_id, user=None):
+    from .models import FinanceEntry
+    with transaction.atomic():
+        entry = FinanceEntry.objects.select_for_update().get(pk=entry_id)
+        cash_tx_id = entry.cash_transaction_id
+        account = CashAccount.objects.select_for_update().get(pk=entry.account_id)
+        if entry.entry_type == 'credit':
+            if account.balance < entry.amount:
+                raise ValidationError({'account': 'Insufficient cash balance to reverse this income entry.'})
+            account.balance -= entry.amount
+        else:
+            account.balance += entry.amount
+        account.save(update_fields=('balance', 'updated_at'))
+        entry.delete()
+        if cash_tx_id:
+            CashTransaction.objects.filter(pk=cash_tx_id).delete()
+        return True
 
 
 def _post_cash(account, transaction_type, amount, description, user, transaction_date, **links):
@@ -571,28 +760,39 @@ def edit_vendor_payment(payment, amount, payment_date, method, reference_no, cas
     """Edit a posted vendor payout while preserving the cash account balance."""
     payment = VendorPayment.objects.select_for_update().select_related('out_job', 'cash_account').get(pk=payment.pk)
     job = OutJob.objects.select_for_update().get(pk=payment.out_job_id)
-    amount = Decimal(amount)
+    amount = Decimal(str(amount))
     if amount <= 0:
         raise ValidationError({'amount': 'Amount must be greater than zero.'})
-    if job.vendor_advance - payment.amount + amount > job.vendor_total_payment:
-        raise ValidationError({'amount': 'Payment exceeds the outstanding vendor balance.'})
+    max_allowed = job.vendor_total_payment - job.vendor_advance + payment.amount
+    if amount > max_allowed:
+        raise ValidationError({'amount': f'Payment exceeds the outstanding vendor balance. Maximum allowed: ₹{max_allowed:.2f}'})
     cash_account = cash_account or resolve_cash_account_for_method(method or 'petty', allow_god_account=False)
     old_tx = getattr(payment, 'cash_transaction', None)
-    if old_tx:
-        old_account = CashAccount.objects.select_for_update().get(pk=old_tx.account_id)
-        old_account.balance += old_tx.amount
-        old_account.save(update_fields=('balance', 'updated_at'))
-    new_account = CashAccount.objects.select_for_update().get(pk=cash_account.pk) if cash_account else None
-    if new_account:
-        new_balance = new_account.balance - amount
-        if new_balance < 0:
+    if old_tx and cash_account and old_tx.account_id == cash_account.pk:
+        account = CashAccount.objects.select_for_update().get(pk=cash_account.pk)
+        diff = amount - old_tx.amount
+        if diff > 0 and account.balance < diff:
             raise ValidationError({'cash_account': 'Insufficient cash balance.'})
-        new_account.balance = new_balance
-        new_account.save(update_fields=('balance', 'updated_at'))
+        account.balance -= diff
+        account.save(update_fields=('balance', 'updated_at'))
+        new_balance = account.balance
+        new_account = account
     else:
-        new_balance = None
+        if old_tx:
+            old_account = CashAccount.objects.select_for_update().get(pk=old_tx.account_id)
+            old_account.balance += old_tx.amount
+            old_account.save(update_fields=('balance', 'updated_at'))
+        new_account = CashAccount.objects.select_for_update().get(pk=cash_account.pk) if cash_account else None
+        if new_account:
+            if new_account.balance < amount:
+                raise ValidationError({'cash_account': 'Insufficient cash balance.'})
+            new_account.balance -= amount
+            new_account.save(update_fields=('balance', 'updated_at'))
+            new_balance = new_account.balance
+        else:
+            new_balance = None
     job.vendor_advance = job.vendor_advance - payment.amount + amount
-    job.vendor_payment_status = PaymentStatus.PAID if job.vendor_advance == job.vendor_total_payment else PaymentStatus.PARTIAL
+    job.vendor_payment_status = PaymentStatus.PAID if job.vendor_advance == job.vendor_total_payment else (PaymentStatus.PARTIAL if job.vendor_advance > 0 else PaymentStatus.UNPAID)
     job.save(update_fields=('vendor_advance', 'vendor_payment_status', 'updated_at'))
     payment.amount = amount
     payment.payment_date = payment_date
@@ -610,6 +810,24 @@ def edit_vendor_payment(payment, amount, payment_date, method, reference_no, cas
     elif new_account:
         _post_cash(new_account, CashTransaction.TransactionType.DEBIT, amount, f'Vendor payment for {job.job_number}', user, payment_date, vendor_payment=payment)
     return payment
+
+
+@transaction.atomic
+def delete_vendor_payment(payment, user=None):
+    """Delete a vendor payment, reverse its cash transaction, and update Out Job vendor advance."""
+    payment = VendorPayment.objects.select_for_update().select_related('out_job', 'cash_account').get(pk=payment.pk)
+    job = OutJob.objects.select_for_update().get(pk=payment.out_job_id)
+    old_tx = getattr(payment, 'cash_transaction', None)
+    if old_tx:
+        account = CashAccount.objects.select_for_update().get(pk=old_tx.account_id)
+        account.balance += old_tx.amount
+        account.save(update_fields=('balance', 'updated_at'))
+        old_tx.delete()
+    job.vendor_advance = max(Decimal('0'), job.vendor_advance - payment.amount)
+    job.vendor_payment_status = PaymentStatus.PAID if job.vendor_advance == job.vendor_total_payment and job.vendor_advance > 0 else (PaymentStatus.PARTIAL if job.vendor_advance > 0 else PaymentStatus.UNPAID)
+    job.save(update_fields=('vendor_advance', 'vendor_payment_status', 'updated_at'))
+    payment.delete()
+    return True
 
 
 @transaction.atomic

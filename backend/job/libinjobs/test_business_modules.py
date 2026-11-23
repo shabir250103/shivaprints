@@ -5,7 +5,7 @@ from django.contrib.auth import get_user_model
 from django.urls import reverse
 from rest_framework.test import APITestCase
 
-from .models import CashAccount, CashTransaction, FinanceEntry, FollowUp, InJob, OutJob, PipelineJob, Quotation, Role, Supplier, UserProfile
+from .models import CashAccount, CashTransaction, FinanceEntry, FollowUp, InJob, OutJob, PipelineJob, Quotation, Role, StockItem, StockMovement, Supplier, UserProfile, VendorPayment, WastageRecord
 
 
 class BusinessModuleTests(APITestCase):
@@ -215,4 +215,353 @@ class BusinessModuleTests(APITestCase):
         self.assertEqual(in_job_resp2.status_code, 200)
         self.assertEqual(Decimal(str(in_job_resp2.data['total_amount'])), Decimal('5000.00'))
         self.assertEqual(Decimal(str(in_job_resp2.data['advance'])), Decimal('2000.00'))
+
+    def test_in_job_creation_deducts_stock_and_cancel_restores_it(self):
+        stock = StockItem.objects.create(name='300gsm', category='Paper', gsm=300, size='14*9', current_stock=Decimal('50.00'))
+        resp = self.client.post(reverse('libinjobs:injob-list'), {
+            'customer_name': 'Test Client',
+            'job_type': 'Visiting Card',
+            'gsm': 300,
+            'quantity': 20,
+            'total_amount': '1000.00',
+        }, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+
+        stock.refresh_from_db()
+        self.assertEqual(stock.current_stock, Decimal('30.00'))
+
+        movement = StockMovement.objects.filter(stock_item=stock, movement_type='out').first()
+        self.assertIsNotNone(movement)
+        self.assertEqual(movement.quantity, Decimal('20.00'))
+        self.assertEqual(movement.balance_after, Decimal('30.00'))
+
+        in_job_id = resp.data['id']
+        cancel_resp = self.client.post(reverse('libinjobs:injob-cancel', args=(in_job_id,)))
+        self.assertEqual(cancel_resp.status_code, 200)
+        stock.refresh_from_db()
+        self.assertEqual(stock.current_stock, Decimal('50.00'))
+
+    def test_in_job_wastage_stored_in_wastage_screen_with_machine_generated(self):
+        # 1. Create In-Job with wastage_count=5 and is_machine_wastage=True
+        resp = self.client.post(reverse('libinjobs:injob-list'), {
+            'customer_name': 'Wastage Client',
+            'job_type': 'Brochure',
+            'quantity': 100,
+            'wastage_count': 5,
+            'is_machine_wastage': True,
+        }, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+        job_id = resp.data['id']
+        job = InJob.objects.get(pk=job_id)
+        self.assertTrue(job.is_machine_wastage)
+        self.assertEqual(job.wastage_operator_display, 'Machine Generated')
+
+        # 2. Check WastageRecord was automatically created
+        wastage = WastageRecord.objects.filter(in_job=job).first()
+        self.assertIsNotNone(wastage)
+        self.assertEqual(wastage.quantity, Decimal('5.00'))
+        self.assertEqual(wastage.wastage_type, WastageRecord.WastageType.MACHINE)
+        self.assertIn('Machine Generated', wastage.reason)
+
+        # 3. Check Wastage API list (Wastage screen)
+        wastage_list_resp = self.client.get(reverse('libinjobs:wastagerecord-list'))
+        self.assertEqual(wastage_list_resp.status_code, 200)
+        wastage_data = [w for w in wastage_list_resp.data if w['in_job'] == job_id]
+        self.assertEqual(len(wastage_data), 1)
+        self.assertEqual(wastage_data[0]['in_job_number'], job.job_number)
+        self.assertEqual(wastage_data[0]['wastage_type'], 'machine')
+
+        # 4. Update wastage count on In-Job and assign an employee
+        operator = get_user_model().objects.create_user(username='wastage-op', first_name='Ravi', last_name='Kumar')
+        patch_resp = self.client.patch(reverse('libinjobs:injob-detail', args=(job_id,)), {
+            'wastage_count': 12,
+            'is_machine_wastage': False,
+            'wastage_operator': operator.pk,
+        }, format='json')
+        self.assertEqual(patch_resp.status_code, 200)
+        job.refresh_from_db()
+        self.assertEqual(job.wastage_operator_display, 'Ravi Kumar')
+
+        # 5. WastageRecord should update quantity, operator, and reason
+        wastage.refresh_from_db()
+        self.assertEqual(wastage.quantity, Decimal('12.00'))
+        self.assertEqual(wastage.wastage_type, WastageRecord.WastageType.PRINT)
+        self.assertIn('Ravi Kumar', wastage.reason)
+
+    def test_daybook_module_cash_gpay_and_finance_reflection(self):
+        from .services import ensure_default_cash_accounts
+        ensure_default_cash_accounts()
+
+        # 1. Add manual income entries matching user screenshot: Luxe 300 (GPay), Honey 200 (Cash)
+        inc1_resp = self.client.post(reverse('libinjobs:daybook-list'), {
+            'entry_type': 'income',
+            'particulars': 'Luxe',
+            'amount': '300.00',
+            'payment_method': 'GPay',
+            'date': '2026-11-21',
+        }, format='json')
+        self.assertEqual(inc1_resp.status_code, 201, inc1_resp.data)
+        self.assertEqual(inc1_resp.data['payment_method'], 'GPay')
+
+        inc2_resp = self.client.post(reverse('libinjobs:daybook-list'), {
+            'entry_type': 'income',
+            'particulars': 'Honey',
+            'amount': '200.00',
+            'payment_method': 'Cash',
+            'date': '2026-11-21',
+        }, format='json')
+        self.assertEqual(inc2_resp.status_code, 201, inc2_resp.data)
+        self.assertEqual(inc2_resp.data['payment_method'], 'Cash')
+
+        # 2. Add manual expense entries matching user screenshot: Madha 50 (Cash), Square 100 (GPay), Porter 90 (Cash)
+        exp1_resp = self.client.post(reverse('libinjobs:daybook-list'), {
+            'entry_type': 'expense',
+            'particulars': 'Madha',
+            'amount': '50.00',
+            'payment_method': 'Cash',
+            'date': '2026-11-21',
+        }, format='json')
+        self.assertEqual(exp1_resp.status_code, 201, exp1_resp.data)
+
+        exp2_resp = self.client.post(reverse('libinjobs:daybook-list'), {
+            'entry_type': 'expense',
+            'particulars': 'Square',
+            'amount': '100.00',
+            'payment_method': 'GPay',
+            'date': '2026-11-21',
+        }, format='json')
+        self.assertEqual(exp2_resp.status_code, 201, exp2_resp.data)
+
+        exp3_resp = self.client.post(reverse('libinjobs:daybook-list'), {
+            'entry_type': 'expense',
+            'particulars': 'Porter',
+            'amount': '90.00',
+            'payment_method': 'Cash',
+            'date': '2026-11-21',
+        }, format='json')
+        self.assertEqual(exp3_resp.status_code, 201, exp3_resp.data)
+        porter_id = exp3_resp.data['id']
+
+        # 3. Query Day Book on 2026-11-21
+        daybook_resp = self.client.get(reverse('libinjobs:daybook-list'), {'date': '2026-11-21'})
+        self.assertEqual(daybook_resp.status_code, 200)
+        data = daybook_resp.data
+        self.assertEqual(len(data['incomes']), 2)
+        self.assertEqual(len(data['expenses']), 3)
+        self.assertEqual(data['total_income'], 500.0)
+        self.assertEqual(data['total_expenses'], 240.0)
+        self.assertEqual(data['net_earned'], 260.0)
+        self.assertEqual(data['summary']['cash_income'], 200.0)
+        self.assertEqual(data['summary']['gpay_income'], 300.0)
+        self.assertEqual(data['summary']['cash_expense'], 140.0)
+        self.assertEqual(data['summary']['gpay_expense'], 100.0)
+        self.assertEqual(data['summary']['net_cash'], 60.0)
+        self.assertEqual(data['summary']['net_gpay'], 200.0)
+
+        # 4. Verify reflection in Finance module (unified ledger)
+        finance_resp = self.client.get(reverse('libinjobs:financeentry-unified-ledger'))
+        self.assertEqual(finance_resp.status_code, 200)
+        reasons = [e['reason'] for e in finance_resp.data['entries']]
+        self.assertTrue(any('Luxe' in r for r in reasons))
+        self.assertTrue(any('Honey' in r for r in reasons))
+        self.assertTrue(any('Porter' in r for r in reasons))
+
+        # Check payment method on unified ledger entries
+        luxe_entry = next(e for e in finance_resp.data['entries'] if 'Luxe' in e['reason'])
+        self.assertEqual(luxe_entry['method'], 'GPay')
+        honey_entry = next(e for e in finance_resp.data['entries'] if 'Honey' in e['reason'])
+        self.assertEqual(honey_entry['method'], 'Cash')
+
+        # 5. Delete an entry and verify reversal
+        del_resp = self.client.delete(reverse('libinjobs:daybook-detail', args=(porter_id,)))
+        self.assertEqual(del_resp.status_code, 200)
+
+        daybook_after_del = self.client.get(reverse('libinjobs:daybook-list'), {'date': '2026-11-21'})
+        self.assertEqual(daybook_after_del.data['total_expenses'], 150.0)
+        self.assertEqual(daybook_after_del.data['net_earned'], 350.0)
+
+    def test_edit_vendor_payment_reflects_in_finance_and_out_job(self):
+        from .services import ensure_default_cash_accounts
+        ensure_default_cash_accounts()
+        petty = CashAccount.objects.filter(account_type='petty').first()
+        bank = CashAccount.objects.filter(account_type='net_bank').first()
+        petty.balance = Decimal('1000.00')
+        petty.save()
+        bank.balance = Decimal('2000.00')
+        bank.save()
+
+        # 1. Create OutJob with opening vendor advance of 300 in Cash
+        out_resp = self.client.post(reverse('libinjobs:outjob-list'), {
+            'customer_name': 'Out Supplier Client',
+            'job_type': 'Signboard',
+            'quantity': 1,
+            'total_amount': '1500.00',
+            'advance': '500.00',
+            'customer_payment_method': 'Cash',
+            'vendor': 'Metal Works',
+            'vendor_total_payment': '1000.00',
+            'vendor_advance': '300.00',
+            'vendor_payment_method': 'Cash',
+        }, format='json')
+        self.assertEqual(out_resp.status_code, 201, out_resp.data)
+        job_id = out_resp.data['id']
+        job = OutJob.objects.get(pk=job_id)
+        self.assertEqual(job.vendor_advance, Decimal('300.00'))
+
+        vp = VendorPayment.objects.filter(out_job=job).first()
+        self.assertIsNotNone(vp)
+        self.assertEqual(vp.amount, Decimal('300.00'))
+        self.assertEqual(vp.cash_account, petty)
+
+        petty.refresh_from_db()
+        # Petty was 1000 + 500 (customer advance) - 300 (vendor advance) = 1200
+        self.assertEqual(petty.balance, Decimal('1200.00'))
+
+        # 2. Edit Vendor Payment directly: change amount to 500 and method to GPay
+        vp_patch_resp = self.client.patch(reverse('libinjobs:vendorpayment-detail', args=(vp.pk,)), {
+            'amount': '500.00',
+            'method': 'GPay',
+        }, format='json')
+        self.assertEqual(vp_patch_resp.status_code, 200, vp_patch_resp.data)
+
+        vp.refresh_from_db()
+        self.assertEqual(vp.amount, Decimal('500.00'))
+        self.assertEqual(vp.method, 'GPay')
+        self.assertEqual(vp.cash_account, bank)
+
+        # Petty cash 300 restored: 1200 + 300 = 1500
+        petty.refresh_from_db()
+        self.assertEqual(petty.balance, Decimal('1500.00'))
+
+        # Bank deducted 500: 2000 - 500 = 1500
+        bank.refresh_from_db()
+        self.assertEqual(bank.balance, Decimal('1500.00'))
+
+        # Out Job vendor_advance updated to 500
+        job.refresh_from_db()
+        self.assertEqual(job.vendor_advance, Decimal('500.00'))
+
+        # 3. Check reflection in Finance unified ledger
+        fin_resp = self.client.get(reverse('libinjobs:financeentry-unified-ledger'))
+        self.assertEqual(fin_resp.status_code, 200)
+        vp_ledger_entry = next((e for e in fin_resp.data['entries'] if e['id'] == f'vp-{vp.pk}'), None)
+        self.assertIsNotNone(vp_ledger_entry)
+        self.assertEqual(vp_ledger_entry['debit'], 500.0)
+        self.assertEqual(vp_ledger_entry['method'], 'GPay')
+
+        # 4. Edit OutJob directly: update vendor_advance to 700 with GPay
+        job_patch_resp = self.client.patch(reverse('libinjobs:outjob-detail', args=(job_id,)), {
+            'vendor_advance': '700.00',
+            'vendor_payment_method': 'GPay',
+        }, format='json')
+        self.assertEqual(job_patch_resp.status_code, 200, job_patch_resp.data)
+
+        job.refresh_from_db()
+        self.assertEqual(job.vendor_advance, Decimal('700.00'))
+        vp.refresh_from_db()
+        self.assertEqual(vp.amount, Decimal('700.00'))
+
+        bank.refresh_from_db()
+        # Bank was 1500, now 700 total paid: 2000 - 700 = 1300
+        self.assertEqual(bank.balance, Decimal('1300.00'))
+
+        # 5. Delete vendor payment and verify reversal
+        del_resp = self.client.delete(reverse('libinjobs:vendorpayment-detail', args=(vp.pk,)))
+        self.assertEqual(del_resp.status_code, 204)
+        job.refresh_from_db()
+        self.assertEqual(job.vendor_advance, Decimal('0.00'))
+        bank.refresh_from_db()
+        self.assertEqual(bank.balance, Decimal('2000.00'))
+
+    def test_accept_job_starts_work_automatically(self):
+        """Accepting a job from the job board automatically starts work without needing a start button click."""
+        # 1. InJob auto-start on accept
+        in_job = InJob.objects.create(
+            customer_name='Auto Start Customer', job_type='Brochure',
+            quantity=10, printing_status='pending', created_by=self.admin,
+        )
+        resp_in = self.client.post(reverse('libinjobs:injob-accept', args=(in_job.pk,)))
+        self.assertEqual(resp_in.status_code, 200)
+        in_job.refresh_from_db()
+        self.assertEqual(in_job.accepted_by, self.admin)
+        self.assertIsNotNone(in_job.accepted_at)
+        self.assertIsNotNone(in_job.work_started_at)
+        self.assertEqual(in_job.printing_status, 'in_progress')
+
+        # 2. OutJob auto-start on accept
+        out_job = OutJob.objects.create(
+            customer_name='Out Auto Start Customer', vendor='Flex Vendor',
+            job_type='Flex Banner', quantity=1, status='pending', created_by=self.admin,
+        )
+        resp_out = self.client.post(reverse('libinjobs:outjob-accept', args=(out_job.pk,)))
+        self.assertEqual(resp_out.status_code, 200)
+        out_job.refresh_from_db()
+        self.assertEqual(out_job.accepted_by, self.admin)
+        self.assertIsNotNone(out_job.accepted_at)
+        self.assertIsNotNone(out_job.work_started_at)
+        self.assertEqual(out_job.status, 'in_progress')
+
+    def test_edit_job_advance_or_full_payment_updates_finance(self):
+        """User can edit advance or set full payment on InJob and OutJob without getting blocked by payment workflow error."""
+        petty = self.account
+        petty.balance = Decimal('500.00')
+        petty.save()
+
+        # 1. Create InJob with total 1000 and opening advance 200 via Cash
+        in_job = InJob.objects.create(
+            customer_name='Payment Edit Client', job_type='Business Cards',
+            quantity=100, total_amount=Decimal('1000.00'), advance=Decimal('0.00'),
+            payment_status='unpaid', created_by=self.admin,
+        )
+        from .services import record_customer_payment
+        from .models import CustomerPayment
+        record_customer_payment(
+            job=in_job, amount=Decimal('200.00'), payment_type=CustomerPayment.PaymentType.ADVANCE,
+            payment_date='2026-11-23', user=self.admin, method='Cash', cash_account=petty,
+        )
+        in_job.refresh_from_db()
+        self.assertEqual(in_job.advance, Decimal('200.00'))
+        self.assertEqual(in_job.payment_status, 'partial')
+        petty.refresh_from_db()
+        self.assertEqual(petty.balance, Decimal('700.00')) # 500 + 200
+
+        # 2. Edit advance to 500 (partial advance)
+        resp_patch1 = self.client.patch(reverse('libinjobs:injob-detail', args=(in_job.pk,)), {
+            'advance': '500.00',
+            'payment_method': 'Cash',
+        }, format='json')
+        self.assertEqual(resp_patch1.status_code, 200, resp_patch1.data)
+        in_job.refresh_from_db()
+        self.assertEqual(in_job.advance, Decimal('500.00'))
+        self.assertEqual(in_job.payment_status, 'partial')
+        petty.refresh_from_db()
+        self.assertEqual(petty.balance, Decimal('1000.00')) # 500 original + 500 = 1000
+
+        # 3. Edit advance to 1000 (full payment!)
+        resp_patch2 = self.client.patch(reverse('libinjobs:injob-detail', args=(in_job.pk,)), {
+            'advance': '1000.00',
+            'payment_method': 'Cash',
+        }, format='json')
+        self.assertEqual(resp_patch2.status_code, 200, resp_patch2.data)
+        in_job.refresh_from_db()
+        self.assertEqual(in_job.advance, Decimal('1000.00'))
+        self.assertEqual(in_job.payment_status, 'paid')
+        petty.refresh_from_db()
+        self.assertEqual(petty.balance, Decimal('1500.00')) # 500 original + 1000 = 1500        # 4. Create an InJob with no initial advance / payments and edit advance
+        in_job_zero = InJob.objects.create(
+            customer_name='Unpaid Client', job_type='Flyers',
+            quantity=50, total_amount=Decimal('600.00'), advance=Decimal('0.00'),
+            payment_status='unpaid', created_by=self.admin,
+        )
+        resp_patch_zero = self.client.patch(reverse('libinjobs:injob-detail', args=(in_job_zero.pk,)), {
+            'advance': '300.00',
+            'payment_method': 'Cash',
+        }, format='json')
+        self.assertEqual(resp_patch_zero.status_code, 200, resp_patch_zero.data)
+        in_job_zero.refresh_from_db()
+        self.assertEqual(in_job_zero.advance, Decimal('300.00'))
+        self.assertEqual(in_job_zero.payment_status, 'partial')
+        self.assertEqual(in_job_zero.payments.count(), 1)
+
+
 

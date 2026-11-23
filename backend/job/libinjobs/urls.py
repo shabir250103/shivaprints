@@ -12,6 +12,7 @@ from .views import (
     DashboardViewSet,
     DeliveryViewSet,
     DepartmentViewSet,
+    DayBookViewSet,
     FollowUpViewSet,
     InJobViewSet,
     InJobDropdownOptionViewSet,
@@ -76,6 +77,7 @@ router.register('permission-overrides', ModulePermissionOverrideViewSet)
 router.register('follow-ups', FollowUpViewSet)
 router.register('notifications', NotificationViewSet, basename='notification')
 router.register('dashboard', DashboardViewSet, basename='dashboard')
+router.register('daybook', DayBookViewSet, basename='daybook')
 router.register('reports', ReportViewSet, basename='report')
 router.register('company-settings', CompanySettingsViewSet, basename='companysettings')
 

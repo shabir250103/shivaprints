@@ -320,7 +320,7 @@ class JobWorkflowApiTests(APITestCase):
 
     def test_direct_in_job_create_uses_full_form_autofill_and_assignment(self):
         customer = Customer.objects.create(name='Stored Buyer', mobile='9123456789')
-        stock = StockItem.objects.create(name='Silk Paper', category='paper', gsm=250, size='A3')
+        stock = StockItem.objects.create(name='Silk Paper', category='paper', gsm=250, size='A3', current_stock=500)
         machine = Machine.objects.create(code='DEFAULT-CREATE', name='Default Press', is_default=True)
         worker = get_user_model().objects.create_user(username='direct-create-worker')
         grant_test_access(worker)
@@ -448,7 +448,7 @@ class JobWorkflowApiTests(APITestCase):
     def test_conversion_collects_full_in_job_form_and_calculates_counts(self):
         pipeline = self.create_pipeline()
         customer = Customer.objects.create(name='Stored Customer', mobile='9123456789')
-        stock = StockItem.objects.create(name='Art Paper', category='paper', gsm=250, size='A3')
+        stock = StockItem.objects.create(name='Art Paper', category='paper', gsm=250, size='A3', current_stock=500)
         machine = Machine.objects.create(code='DEFAULT-1', name='Default Press', is_default=True)
         worker = get_user_model().objects.create_user(username='conversion-worker')
         department = Department.objects.create(name='Print Room')
@@ -481,7 +481,7 @@ class JobWorkflowApiTests(APITestCase):
     def test_conversion_manual_fields_override_name_customer_and_stock(self):
         pipeline = self.create_pipeline()
         customer = Customer.objects.create(name='Stored Customer', mobile='9123456789')
-        stock = StockItem.objects.create(name='Art Paper', gsm=250, size='A3')
+        stock = StockItem.objects.create(name='Art Paper', gsm=250, size='A3', current_stock=500)
         response = self.client.post(reverse('libinjobs:pipelinejob-convert-to-in-job', args=(pipeline.pk,)), {
             'job_name': 'bas_Naidu_300gsm_SS_Matt_1+7-8sheet', 'customer': customer.pk,
             'stock_item': stock.pk, 'customer_name': 'Manual Customer', 'contact_number': '9000000000',

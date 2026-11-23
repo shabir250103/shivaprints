@@ -3,6 +3,7 @@ from pathlib import Path
 
 from django.contrib.auth import authenticate, get_user_model
 from django.db import transaction
+from django.utils import timezone
 from rest_framework import serializers
 from PIL import Image, UnidentifiedImageError
 
@@ -122,12 +123,12 @@ class BranchSerializer(serializers.ModelSerializer):
 
 
 class FinanceEntrySerializer(serializers.ModelSerializer):
-    account = serializers.PrimaryKeyRelatedField(queryset=CashAccount.objects.filter(is_active=True))
+    account = serializers.PrimaryKeyRelatedField(queryset=CashAccount.objects.filter(is_active=True), required=False, allow_null=True)
     supplier = serializers.PrimaryKeyRelatedField(queryset=Supplier.objects.filter(is_active=True), required=False, allow_null=True)
     account_name = serializers.CharField(source='account.name', read_only=True)
     supplier_name = serializers.CharField(source='supplier.name', read_only=True)
     balance_after = serializers.DecimalField(source='cash_transaction.balance_after', max_digits=14, decimal_places=2, read_only=True)
-    request_key = serializers.UUIDField()
+    request_key = serializers.UUIDField(required=False)
 
     class Meta:
         model = FinanceEntry
@@ -138,6 +139,19 @@ class FinanceEntrySerializer(serializers.ModelSerializer):
         if value <= 0:
             raise serializers.ValidationError('Amount must be greater than zero.')
         return value
+
+    def validate(self, attrs):
+        if not attrs.get('account'):
+            from .services import resolve_cash_account_for_method
+            method = attrs.get('payment_method', 'Cash')
+            account = resolve_cash_account_for_method(method)
+            if not account:
+                raise serializers.ValidationError({'account': 'No active cash or bank account found.'})
+            attrs['account'] = account
+        if not attrs.get('request_key'):
+            import uuid
+            attrs['request_key'] = uuid.uuid4()
+        return attrs
 
 
 class DepartmentSerializer(serializers.ModelSerializer):
@@ -346,24 +360,22 @@ class InJobDropdownOptionSerializer(serializers.ModelSerializer):
         return attrs
 
 
-def validate_job_finance(attrs, instance=None, *, vendor=False):
+def validate_job_finance(attrs, instance=None, *, vendor=False, allow_vendor_advance_update=True, allow_advance_update=True):
     pairs = [('total_amount', 'advance', 'payment_status')]
     if vendor:
         pairs.append(('vendor_total_payment', 'vendor_advance', 'vendor_payment_status'))
     for total_field, paid_field, status_field in pairs:
         total = attrs.get(total_field, getattr(instance, total_field, Decimal('0')))
         paid = attrs.get(paid_field, getattr(instance, paid_field, Decimal('0')))
-        if instance:
-            for field in (paid_field, status_field):
-                if field in attrs and attrs[field] != getattr(instance, field):
-                    raise serializers.ValidationError({field: 'Use the payment workflow to change posted payments.'})
-        if total < 0 or paid < 0 or paid > total:
-            raise serializers.ValidationError({total_field: 'Total must be non-negative and cannot be less than posted payments.'})
+        if total < 0 or paid < 0:
+            raise serializers.ValidationError({total_field: 'Amounts cannot be negative.'})
+        if paid > total:
+            raise serializers.ValidationError({paid_field: 'Payment amount / advance cannot exceed total amount.'})
         if instance and total_field == 'total_amount' and total != instance.total_amount:
             delivery = getattr(instance, 'delivery', None)
             if delivery and delivery.status in {Delivery.Status.DISPATCHED, Delivery.Status.DELIVERED}:
                 raise serializers.ValidationError({total_field: 'The customer total cannot change after dispatch.'})
-        canonical = PaymentStatus.PAID if paid and paid == total else PaymentStatus.PARTIAL if paid else PaymentStatus.UNPAID
+        canonical = PaymentStatus.PAID if (paid and paid == total) else (PaymentStatus.PARTIAL if paid else PaymentStatus.UNPAID)
         attrs[status_field] = canonical
     if not vendor:
         option = attrs.get('payment_option', getattr(instance, 'payment_option', None))
@@ -435,6 +447,8 @@ class InJobSerializer(serializers.ModelSerializer):
         return (job.printing_operator.get_full_name() or job.printing_operator.username) if job.printing_operator_id else ''
 
     def get_wastage_operator_display(self, job):
+        if getattr(job, 'is_machine_wastage', False):
+            return 'Machine Generated'
         return (job.wastage_operator.get_full_name() or job.wastage_operator.username) if job.wastage_operator_id else ''
 
     def get_priority_label(self, job):
@@ -454,6 +468,13 @@ class InJobSerializer(serializers.ModelSerializer):
             'customer_name': {'required': False, 'allow_blank': True},
             'job_type': {'required': False, 'allow_blank': True},
         }
+
+    def to_internal_value(self, data):
+        data = data.copy() if hasattr(data, 'copy') else dict(data)
+        if data.get('wastage_operator') == 'machine':
+            data['is_machine_wastage'] = True
+            data['wastage_operator'] = None
+        return super().to_internal_value(data)
 
     def validate(self, attrs):
         apply_in_job_option_aliases(attrs)
@@ -475,8 +496,11 @@ class InJobSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError({'advance': 'Advance cannot exceed the total amount.'})
         wastage_count = attrs.get('wastage_count', self.instance.wastage_count if self.instance else 0)
         wastage_operator = attrs.get('wastage_operator', self.instance.wastage_operator if self.instance else None)
-        if wastage_count > 0 and not wastage_operator:
-            raise serializers.ValidationError({'wastage_operator': 'Select the employee responsible for the wastage.'})
+        is_machine_wastage = attrs.get('is_machine_wastage', self.instance.is_machine_wastage if self.instance else False)
+        if wastage_count > 0 and not wastage_operator and not is_machine_wastage:
+            raise serializers.ValidationError({'wastage_operator': 'Select the employee or machine responsible for the wastage.'})
+        if wastage_operator:
+            attrs['is_machine_wastage'] = False
         if attrs.get('printing_status') == InJob.ProductionStatus.IN_PROGRESS and not (self.instance and self.instance.printing_status == InJob.ProductionStatus.IN_PROGRESS):
             raise serializers.ValidationError({'printing_status': 'Accept and start this job from the job board first.'})
         printing = attrs.get('printing_status', self.instance.printing_status if self.instance else InJob.ProductionStatus.PENDING)
@@ -495,7 +519,7 @@ class InJobSerializer(serializers.ModelSerializer):
     @transaction.atomic
     def create(self, validated_data):
         from django.core.exceptions import ValidationError as DjangoValidationError
-        from .services import convert_pipeline_to_in_job, parse_in_job_name, initialize_job_finance, post_opening_advances
+        from .services import convert_pipeline_to_in_job, parse_in_job_name, initialize_job_finance, post_opening_advances, deduct_stock_for_in_job, sync_wastage_record_for_in_job
 
         department = validated_data.pop('everyone_in_department', None)
         departments = validated_data.pop('assigned_departments', [])
@@ -532,11 +556,13 @@ class InJobSerializer(serializers.ModelSerializer):
                 values['machine'] = Machine.active.filter(is_default=True).first()
             values['click_count'] = InJob.calculate_click_count(values.get('sheet_count', 0), values.get('side_mode', 'SS'))
             assigned_users = values.pop('assigned_users', [])
-            cust_method = values.pop('payment_method_input', values.pop('payment_method', 'Petty Cash'))
+            cust_method = values.pop('payment_method_input', values.pop('payment_method', 'Cash'))
             cust_account = values.pop('cash_account', None)
             advances = initialize_job_finance(values)
             job = InJob.objects.create(created_by=user, **values)
             post_opening_advances(job, user, advances, cash_account=cust_account, method=cust_method)
+            deduct_stock_for_in_job(job, user=user)
+            sync_wastage_record_for_in_job(job, user=user)
             if assigned_users:
                 job.assigned_users.set(assigned_users)
         if departments:
@@ -545,9 +571,12 @@ class InJobSerializer(serializers.ModelSerializer):
             job.assigned_departments.add(department)
         return job
 
+    @transaction.atomic
     def update(self, instance, validated_data):
-        validated_data.pop('payment_method_input', None)
-        validated_data.pop('cash_account', None)
+        from .services import edit_customer_payment, record_customer_payment, resolve_cash_account_for_method
+        old_advance = instance.advance
+        payment_method = validated_data.pop('payment_method_input', validated_data.pop('payment_method', None))
+        cash_account = validated_data.pop('cash_account', None)
         validated_data.pop('everyone_in_department', None)
         for option_key, _expected_field, canonical_key in OPTION_FIELD_MAPPING:
             if canonical_key in validated_data and option_key not in validated_data:
@@ -556,7 +585,82 @@ class InJobSerializer(serializers.ModelSerializer):
             sheet_count = validated_data.get('sheet_count', instance.sheet_count)
             side_mode = validated_data.get('side_mode', instance.side_mode)
             validated_data['click_count'] = InJob.calculate_click_count(sheet_count, side_mode)
-        return super().update(instance, validated_data)
+
+        has_new_advance = 'advance' in validated_data
+        new_advance = validated_data.pop('advance', instance.advance)
+
+        job = super().update(instance, validated_data)
+
+        if has_new_advance and new_advance != old_advance:
+            req_user = getattr(self.context.get('request'), 'user', None) or job.created_by
+            existing_payments = list(job.payments.select_related('cash_account').order_by('id'))
+            if existing_payments:
+                if len(existing_payments) == 1:
+                    cp = existing_payments[0]
+                    if new_advance > 0:
+                        method = payment_method or cp.method or 'Cash'
+                        acc = cash_account or resolve_cash_account_for_method(method, allow_god_account=True)
+                        edit_customer_payment(
+                            payment=cp, amount=new_advance,
+                            payment_type=CustomerPayment.PaymentType.PAYMENT if new_advance == job.total_amount else CustomerPayment.PaymentType.ADVANCE,
+                            payment_date=cp.payment_date, method=method,
+                            reference_no=cp.reference_no, cash_account=acc,
+                            user=req_user
+                        )
+                    else:
+                        old_tx = getattr(cp, 'cash_transaction', None)
+                        if old_tx:
+                            old_acc = CashAccount.objects.select_for_update().get(pk=old_tx.account_id)
+                            old_acc.balance -= old_tx.amount
+                            old_acc.save(update_fields=('balance', 'updated_at'))
+                            old_tx.delete()
+                        cp.delete()
+                        job.advance = Decimal('0')
+                        job.payment_status = PaymentStatus.UNPAID
+                        job.save(update_fields=('advance', 'payment_status', 'updated_at'))
+                else:
+                    diff = new_advance - old_advance
+                    if diff > 0:
+                        method = payment_method or 'Cash'
+                        acc = cash_account or resolve_cash_account_for_method(method, allow_god_account=True)
+                        record_customer_payment(
+                            job=job, amount=diff,
+                            payment_type=CustomerPayment.PaymentType.BALANCE,
+                            payment_date=timezone.localdate(), user=req_user, method=method, cash_account=acc
+                        )
+                    elif diff < 0:
+                        latest_cp = existing_payments[-1]
+                        to_reduce = abs(diff)
+                        if latest_cp.amount > to_reduce:
+                            method = payment_method or latest_cp.method or 'Cash'
+                            acc = cash_account or resolve_cash_account_for_method(method, allow_god_account=True)
+                            edit_customer_payment(
+                                payment=latest_cp, amount=latest_cp.amount - to_reduce,
+                                payment_type=latest_cp.payment_type, payment_date=latest_cp.payment_date,
+                                method=method, reference_no=latest_cp.reference_no,
+                                cash_account=acc, user=req_user
+                            )
+            elif new_advance > 0:
+                method = payment_method or 'Cash'
+                acc = cash_account or resolve_cash_account_for_method(method, allow_god_account=True)
+                record_customer_payment(
+                    job=job, amount=new_advance,
+                    payment_type=CustomerPayment.PaymentType.PAYMENT if new_advance == job.total_amount else CustomerPayment.PaymentType.ADVANCE,
+                    payment_date=timezone.localdate(), user=req_user, method=method, cash_account=acc
+                )
+
+        if {'quantity', 'stock_item', 'gsm', 'paper_type', 'printing_status'}.intersection(validated_data):
+            from .services import deduct_stock_for_in_job, restore_stock_for_in_job
+            req_user = getattr(self.context.get('request'), 'user', None)
+            if job.printing_status == InJob.ProductionStatus.CANCELLED:
+                restore_stock_for_in_job(job, user=req_user)
+            else:
+                deduct_stock_for_in_job(job, user=req_user)
+        if {'wastage_count', 'wastage_operator', 'is_machine_wastage', 'machine', 'printing_status'}.intersection(validated_data):
+            from .services import sync_wastage_record_for_in_job
+            req_user = getattr(self.context.get('request'), 'user', None)
+            sync_wastage_record_for_in_job(job, user=req_user)
+        return job
 
     IN_JOB_FINANCE_FIELDS = frozenset((
         'total_amount', 'advance', 'balance', 'expenses', 'profit', 'payment_status',
@@ -565,6 +669,8 @@ class InJobSerializer(serializers.ModelSerializer):
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
+        if getattr(instance, 'is_machine_wastage', False):
+            data['wastage_operator'] = 'machine'
         request = self.context.get('request')
         if request and not request.user.is_superuser:
             profile = getattr(request.user, 'libin_profile', None)
@@ -686,14 +792,14 @@ class OutJobSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({'status': 'Start work before completing this job.'})
         if self.instance and self.instance.status == OutJob.Status.COMPLETED and new_status != OutJob.Status.COMPLETED:
             raise serializers.ValidationError({'status': 'A completed job has already moved to delivery and cannot be reopened.'})
-        return validate_job_finance(attrs, self.instance, vendor=True)
+        return validate_job_finance(attrs, self.instance, vendor=True, allow_vendor_advance_update=True)
 
     @transaction.atomic
     def create(self, validated_data):
         from .services import initialize_job_finance, post_opening_advances
-        cust_method = validated_data.pop('customer_payment_method', validated_data.pop('payment_method', 'Petty Cash'))
+        cust_method = validated_data.pop('customer_payment_method', validated_data.pop('payment_method', 'Cash'))
         cust_account = validated_data.pop('customer_cash_account', validated_data.pop('cash_account', None))
-        vendor_method = validated_data.pop('vendor_payment_method', 'Petty Cash')
+        vendor_method = validated_data.pop('vendor_payment_method', 'Cash')
         vendor_account = validated_data.pop('vendor_cash_account', None)
         advances = initialize_job_finance(validated_data, vendor=True)
         job = super().create(validated_data)
@@ -706,13 +812,132 @@ class OutJobSerializer(serializers.ModelSerializer):
 
     @transaction.atomic
     def update(self, instance, validated_data):
-        validated_data.pop('customer_payment_method', None)
-        validated_data.pop('customer_cash_account', None)
-        validated_data.pop('vendor_payment_method', None)
-        validated_data.pop('vendor_cash_account', None)
-        validated_data.pop('payment_method', None)
-        validated_data.pop('cash_account', None)
-        return super().update(instance, validated_data)
+        from .services import edit_vendor_payment, record_vendor_payment, edit_customer_payment, record_customer_payment, resolve_cash_account_for_method
+        old_vendor_advance = instance.vendor_advance
+        vendor_method = validated_data.pop('vendor_payment_method', validated_data.pop('payment_method', None))
+        vendor_account = validated_data.pop('vendor_cash_account', validated_data.pop('cash_account', None))
+        old_advance = instance.advance
+        cust_method = validated_data.pop('customer_payment_method', None)
+        cust_account = validated_data.pop('customer_cash_account', None)
+
+        has_new_vendor_advance = 'vendor_advance' in validated_data
+        new_vendor_advance = validated_data.pop('vendor_advance', instance.vendor_advance)
+
+        has_new_advance = 'advance' in validated_data
+        new_advance = validated_data.pop('advance', instance.advance)
+
+        job = super().update(instance, validated_data)
+
+        if has_new_advance and new_advance != old_advance:
+            req_user = getattr(self.context.get('request'), 'user', None) or job.created_by
+            existing_cust_payments = list(job.payments.select_related('cash_account').order_by('id'))
+            if existing_cust_payments:
+                if len(existing_cust_payments) == 1:
+                    cp = existing_cust_payments[0]
+                    if new_advance > 0:
+                        method = cust_method or cp.method or 'Cash'
+                        acc = cust_account or resolve_cash_account_for_method(method, allow_god_account=True)
+                        edit_customer_payment(
+                            payment=cp, amount=new_advance,
+                            payment_type=CustomerPayment.PaymentType.PAYMENT if new_advance == job.total_amount else CustomerPayment.PaymentType.ADVANCE,
+                            payment_date=cp.payment_date, method=method,
+                            reference_no=cp.reference_no, cash_account=acc,
+                            user=req_user
+                        )
+                    else:
+                        old_tx = getattr(cp, 'cash_transaction', None)
+                        if old_tx:
+                            old_acc = CashAccount.objects.select_for_update().get(pk=old_tx.account_id)
+                            old_acc.balance -= old_tx.amount
+                            old_acc.save(update_fields=('balance', 'updated_at'))
+                            old_tx.delete()
+                        cp.delete()
+                        job.advance = Decimal('0')
+                        job.payment_status = PaymentStatus.UNPAID
+                        job.save(update_fields=('advance', 'payment_status', 'updated_at'))
+                else:
+                    diff = new_advance - old_advance
+                    if diff > 0:
+                        method = cust_method or 'Cash'
+                        acc = cust_account or resolve_cash_account_for_method(method, allow_god_account=True)
+                        record_customer_payment(
+                            job=job, amount=diff,
+                            payment_type=CustomerPayment.PaymentType.BALANCE,
+                            payment_date=timezone.localdate(), user=req_user, method=method, cash_account=acc
+                        )
+            elif new_advance > 0:
+                method = cust_method or 'Cash'
+                acc = cust_account or resolve_cash_account_for_method(method, allow_god_account=True)
+                record_customer_payment(
+                    job=job, amount=new_advance,
+                    payment_type=CustomerPayment.PaymentType.PAYMENT if new_advance == job.total_amount else CustomerPayment.PaymentType.ADVANCE,
+                    payment_date=timezone.localdate(), user=req_user, method=method, cash_account=acc
+                )
+
+        if has_new_vendor_advance and new_vendor_advance != old_vendor_advance:
+            req_user = getattr(self.context.get('request'), 'user', None) or job.created_by
+            existing_payments = list(job.vendor_payments.select_related('cash_account').order_by('id'))
+            if existing_payments:
+                if len(existing_payments) == 1:
+                    vp = existing_payments[0]
+                    if new_vendor_advance > 0:
+                        method = vendor_method or vp.method or 'Cash'
+                        acc = vendor_account or resolve_cash_account_for_method(method, allow_god_account=False)
+                        edit_vendor_payment(
+                            payment=vp, amount=new_vendor_advance,
+                            payment_date=vp.payment_date, method=method,
+                            reference_no=vp.reference_no, cash_account=acc,
+                            user=req_user
+                        )
+                    else:
+                        old_tx = getattr(vp, 'cash_transaction', None)
+                        if old_tx:
+                            old_acc = CashAccount.objects.select_for_update().get(pk=old_tx.account_id)
+                            old_acc.balance += old_tx.amount
+                            old_acc.save(update_fields=('balance', 'updated_at'))
+                            old_tx.delete()
+                        vp.delete()
+                        job.vendor_advance = Decimal('0')
+                        job.vendor_payment_status = PaymentStatus.UNPAID
+                        job.save(update_fields=('vendor_advance', 'vendor_payment_status'))
+                else:
+                    diff = new_vendor_advance - old_vendor_advance
+                    if diff > 0:
+                        method = vendor_method or 'Cash'
+                        record_vendor_payment(
+                            job, diff, timezone.localdate(), req_user,
+                            method=method, cash_account=vendor_account
+                        )
+                    elif diff < 0:
+                        vp = existing_payments[-1]
+                        to_reduce = abs(diff)
+                        if vp.amount > to_reduce:
+                            edit_vendor_payment(
+                                payment=vp, amount=vp.amount - to_reduce,
+                                payment_date=vp.payment_date, method=vp.method,
+                                reference_no=vp.reference_no, cash_account=vp.cash_account,
+                                user=req_user
+                            )
+            elif new_vendor_advance > 0:
+                method = vendor_method or 'Cash'
+                record_vendor_payment(
+                    job, new_vendor_advance, timezone.localdate(), req_user,
+                    method=method, cash_account=vendor_account
+                )
+        elif vendor_method:
+            existing_payments = list(job.vendor_payments.select_related('cash_account').order_by('id'))
+            if len(existing_payments) == 1:
+                vp = existing_payments[0]
+                if vp.method != vendor_method:
+                    req_user = getattr(self.context.get('request'), 'user', None) or job.created_by
+                    acc = vendor_account or resolve_cash_account_for_method(vendor_method, allow_god_account=False)
+                    edit_vendor_payment(
+                        payment=vp, amount=vp.amount,
+                        payment_date=vp.payment_date, method=vendor_method,
+                        reference_no=vp.reference_no, cash_account=acc,
+                        user=req_user
+                    )
+        return job
 
 
 class InJobOfferSerializer(serializers.ModelSerializer):
@@ -979,10 +1204,21 @@ class MachineStatusChangeSerializer(serializers.Serializer):
 
 
 class WastageRecordSerializer(serializers.ModelSerializer):
+    in_job_number = serializers.CharField(source='in_job.job_number', read_only=True)
+    out_job_number = serializers.CharField(source='out_job.job_number', read_only=True)
+    machine_name = serializers.CharField(source='machine.name', read_only=True)
+    stock_item_name = serializers.CharField(source='stock_item.name', read_only=True)
+    recorded_by_display = serializers.SerializerMethodField()
+
     class Meta:
         model = WastageRecord
         fields = '__all__'
         read_only_fields = ('recorded_by', 'branch', 'created_at', 'updated_at')
+
+    def get_recorded_by_display(self, obj):
+        if obj.recorded_by:
+            return obj.recorded_by.get_full_name() or obj.recorded_by.username
+        return ''
 
     def validate(self, attrs):
         in_job = attrs.get('in_job', getattr(self.instance, 'in_job', None))
@@ -1210,6 +1446,13 @@ class VendorPaymentSerializer(serializers.ModelSerializer):
         model = VendorPayment
         fields = '__all__'
         read_only_fields = ('id', 'out_job', 'branch', 'recorded_by', 'created_at', 'updated_at')
+        extra_kwargs = {
+            'cash_account': {'required': False, 'allow_null': True},
+            'method': {'required': False, 'allow_blank': True},
+            'reference_no': {'required': False, 'allow_blank': True},
+            'payment_date': {'required': False},
+            'amount': {'required': False},
+        }
 
 
 class VendorPaymentCreateSerializer(serializers.Serializer):
