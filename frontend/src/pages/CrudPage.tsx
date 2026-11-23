@@ -827,6 +827,9 @@ export function CrudPage({ resourceKey, embedded = false }: { resourceKey: strin
                         {resourceKey === 'in-jobs' && !['completed', 'cancelled'].includes(String(row.printing_status)) && row.finishing_status !== 'completed' && <Tooltip title="Cancel In Job"><IconButton size="small" color="error" aria-label={`Cancel In Job ${row.job_number}`} disabled={cancelInJobMutation.isPending} onClick={() => {
                           if (window.confirm(`Cancel In Job ${String(row.job_number || '')} for ${String(row.customer_name || 'this customer')}?`)) cancelInJobMutation.mutate(Number(row.id))
                         }}><CancelRounded fontSize="small" /></IconButton></Tooltip>}
+                         {resourceKey === 'in-jobs' && <Tooltip title="Delete In Job"><IconButton size="small" color="error" aria-label={`Delete In Job ${row.job_number}`} disabled={deleteMutation.isPending} onClick={() => {
+                           if (window.confirm(`Delete In Job ${String(row.job_number || '')}? This cannot be undone.`)) deleteMutation.mutate(Number(row.id))
+                         }}><DeleteOutlineRounded fontSize="small" /></IconButton></Tooltip>}
                         {['in-jobs', 'out-jobs'].includes(resourceKey) && canShowPayments && (
                           <Tooltip title="Record Payment">
                             <IconButton
