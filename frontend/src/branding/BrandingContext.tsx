@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { api, resolveMediaUrl } from '../api/client'
 
 export interface Branding { company_name: string; company_logo_url?: string }
-const fallback: Branding = { company_name: 'Shiva Prints' }
+const fallback: Branding = { company_name: 'Libin Prints' }
 const BrandingContext = createContext<Branding>(fallback)
 
 export function BrandingProvider({ children }: { children: React.ReactNode }) {

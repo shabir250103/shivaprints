@@ -5,6 +5,7 @@ import ArrowForwardRounded from '@mui/icons-material/ArrowForwardRounded'
 import AutoAwesomeRounded from '@mui/icons-material/AutoAwesomeRounded'
 import { useAuth } from '../auth/AuthContext'
 import { apiError } from '../api/client'
+import { brandingLogoUrl, useBranding } from '../branding/BrandingContext'
 
 export function LoginPage() {
   const [username, setUsername] = useState('')
@@ -12,10 +13,20 @@ export function LoginPage() {
   const [error, setError] = useState('')
   const [pending, setPending] = useState(false)
   const { auth, login } = useAuth()
+  const branding = useBranding()
   const navigate = useNavigate()
   const location = useLocation()
 
   if (auth) return <Navigate to="/" replace />
+
+  const companyName = branding.company_name || 'Libin Prints'
+  const brandInitials = companyName
+    .split(' ')
+    .filter(Boolean)
+    .map((part) => part[0])
+    .join('')
+    .slice(0, 2)
+    .toUpperCase() || 'LP'
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault()
@@ -35,8 +46,15 @@ export function LoginPage() {
     <Box className="login-shell">
       <Box className="login-visual">
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, position: 'relative', zIndex: 1 }}>
-          <Box className="brand-mark">SP</Box>
-          <Box><Typography fontFamily="DM Sans" fontSize={19} fontWeight={800}>Shiva Prints</Typography><Typography fontSize={11} color="rgba(255,255,255,.55)" letterSpacing=".12em">WORKFLOW OS</Typography></Box>
+          {brandingLogoUrl(branding.company_logo_url) ? (
+            <Box component="img" src={brandingLogoUrl(branding.company_logo_url)} alt="Company logo" sx={{ width: 42, height: 42, objectFit: 'contain', borderRadius: 1.5 }} />
+          ) : (
+            <Box className="brand-mark">{brandInitials}</Box>
+          )}
+          <Box>
+            <Typography fontFamily="DM Sans" fontSize={19} fontWeight={800}>{companyName}</Typography>
+            <Typography fontSize={11} color="rgba(255,255,255,.55)" letterSpacing=".12em">WORKFLOW OS</Typography>
+          </Box>
         </Box>
         <Box sx={{ maxWidth: 640, position: 'relative', zIndex: 1 }}>
           <Box sx={{ display: 'inline-flex', alignItems: 'center', gap: 1, px: 1.5, py: .7, border: '1px solid rgba(255,255,255,.15)', borderRadius: 10, mb: 3 }}><AutoAwesomeRounded sx={{ fontSize: 16, color: '#ff986f' }} /><Typography fontSize={12} fontWeight={700}>One workspace. Every print job.</Typography></Box>
