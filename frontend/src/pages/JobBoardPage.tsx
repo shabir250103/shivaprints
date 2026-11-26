@@ -81,9 +81,8 @@ export function JobBoardPage() {
     mutationFn: async ({ job, verb }: { job: BoardJob; verb: 'accept' | 'start' }) => {
       await api.post(`/${job.kind}/${job.id}/${verb}/`)
     },
-    onSuccess: async (_data, variables) => {
+    onSuccess: async () => {
       setError('')
-      if (variables.verb === 'accept') setTab(1)
       await queryClient.invalidateQueries({ queryKey: ['job-board'] })
       await queryClient.invalidateQueries({ queryKey: ['resource'] })
     },

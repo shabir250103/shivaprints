@@ -676,6 +676,34 @@ class BusinessModuleTests(APITestCase):
         j4 = InJob.objects.create(customer_name='C4', job_type='T4', job_date=target_date, created_by=self.admin)
         self.assertTrue(j4.job_number.startswith('LP(R)-0004_25112026'))
 
+    def test_daybook_carry_forward_petty_and_first_payment_gpay_resets(self):
+        """Petty Cash and First Payment carry forward to the next day, while GPay resets to 0."""
+        # Day 1 (2026-11-26): Petty Cash +2000, First Payment +1000, GPay +500
+        self.client.post(reverse('libinjobs:daybook-list'), {
+            'entry_type': 'income', 'particulars': 'Day1 Petty', 'amount': '2000.00',
+            'payment_method': 'Petty Cash', 'date': '2026-11-26',
+        }, format='json')
+        self.client.post(reverse('libinjobs:daybook-list'), {
+            'entry_type': 'income', 'particulars': 'Day1 First', 'amount': '1000.00',
+            'payment_method': 'First Payment', 'date': '2026-11-26',
+        }, format='json')
+        self.client.post(reverse('libinjobs:daybook-list'), {
+            'entry_type': 'income', 'particulars': 'Day1 GPay', 'amount': '500.00',
+            'payment_method': 'GPay', 'date': '2026-11-26',
+        }, format='json')
+
+        # Day 2 (2026-11-27): No new entries
+        resp_next = self.client.get(reverse('libinjobs:daybook-list'), {'date': '2026-11-27'})
+        self.assertEqual(resp_next.status_code, 200)
+        summary = resp_next.data['summary']
+        self.assertEqual(summary['opening_petty_cash'], 2000.00)
+        self.assertEqual(summary['opening_first_payment'], 1000.00)
+        self.assertEqual(summary['net_petty_cash'], 2000.00)
+        self.assertEqual(summary['net_first_payment'], 1000.00)
+        self.assertEqual(summary['gpay_income'], 0.00)
+        self.assertEqual(summary['net_gpay'], 0.00)
+
+
 
 
 

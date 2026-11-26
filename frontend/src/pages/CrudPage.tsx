@@ -593,6 +593,7 @@ export function CrudPage({ resourceKey, embedded = false }: { resourceKey: strin
                     <TableCell>QUANTITY</TableCell>
                     <TableCell>STATUS</TableCell>
                     <TableCell>DELIVERY DATE</TableCell>
+                    <TableCell>DELIVERY TIME</TableCell>
                      {canShowPayments && <>
                        <TableCell>CUSTOMER PAID</TableCell>
                        <TableCell>CUSTOMER PAYMENT</TableCell>
@@ -667,6 +668,9 @@ export function CrudPage({ resourceKey, embedded = false }: { resourceKey: strin
                         </TableCell>
                         <TableCell sx={{ color: '#475569', fontWeight: 500, whiteSpace: 'nowrap' }}>
                           {formatDate(row.delivery_date)}
+                        </TableCell>
+                        <TableCell sx={{ color: '#475569', fontWeight: 500, whiteSpace: 'nowrap' }}>
+                          {row.delivery_time ? String(row.delivery_time).slice(0, 5) : '—'}
                         </TableCell>
                          {canShowPayments && <>
                            <TableCell sx={{ fontWeight: 600, whiteSpace: 'nowrap' }}>

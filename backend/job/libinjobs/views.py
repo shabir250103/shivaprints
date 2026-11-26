@@ -1682,17 +1682,33 @@ class DayBookViewSet(viewsets.ViewSet):
         for idx, exp in enumerate(expenses, start=1):
             exp['sno'] = idx
 
-        total_income = sum(item['amount'] for item in incomes)
         total_expenses = sum(item['amount'] for item in expenses)
-        net_earned = total_income - total_expenses
 
-        petty_cash_income = sum(item['amount'] for item in incomes if item['account_type'] == 'petty')
-        first_payment_income = sum(item['amount'] for item in incomes if item['account_type'] == 'first_payment')
+        today_petty_income = sum(item['amount'] for item in incomes if item['account_type'] == 'petty')
+        today_first_income = sum(item['amount'] for item in incomes if item['account_type'] == 'first_payment')
         gpay_income = sum(item['amount'] for item in incomes if item['account_type'] == 'gpay')
 
         petty_cash_expense = sum(item['amount'] for item in expenses if item['account_type'] == 'petty')
         first_payment_expense = sum(item['amount'] for item in expenses if item['account_type'] == 'first_payment')
         gpay_expense = sum(item['amount'] for item in expenses if item['account_type'] == 'gpay')
+
+        # Carry forward Petty Cash and First Payment balances from previous days (GPay resets to 0 each day)
+        opening_petty_cash = 0.0
+        opening_first_payment = 0.0
+        prior_entries = FinanceEntry.objects.filter(entry_date__lt=target_date).select_related('account')
+        for fe in prior_entries:
+            acc_key, _ = classify_account(fe)
+            amt = float(fe.amount)
+            is_credit = fe.entry_type == 'credit'
+            if acc_key == 'petty' and (not method_filter or method_filter in ('all', 'cash', 'petty')):
+                opening_petty_cash += amt if is_credit else -amt
+            elif acc_key == 'first_payment' and (not method_filter or method_filter in ('all', 'first_payment', 'first')):
+                opening_first_payment += amt if is_credit else -amt
+
+        petty_cash_income = opening_petty_cash + today_petty_income
+        first_payment_income = opening_first_payment + today_first_income
+        total_income = petty_cash_income + first_payment_income + gpay_income
+        net_earned = total_income - total_expenses
 
         return Response({
             'date': target_date.isoformat(),
@@ -1703,6 +1719,10 @@ class DayBookViewSet(viewsets.ViewSet):
             'total_expenses': round(total_expenses, 2),
             'net_earned': round(net_earned, 2),
             'summary': {
+                'opening_petty_cash': round(opening_petty_cash, 2),
+                'opening_first_payment': round(opening_first_payment, 2),
+                'today_petty_income': round(today_petty_income, 2),
+                'today_first_income': round(today_first_income, 2),
                 'petty_cash_income': round(petty_cash_income, 2),
                 'first_payment_income': round(first_payment_income, 2),
                 'gpay_income': round(gpay_income, 2),

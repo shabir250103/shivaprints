@@ -49,6 +49,8 @@ interface DayBookResponse {
   total_expenses: number
   net_earned: number
   summary: {
+    opening_petty_cash?: number
+    opening_first_payment?: number
     petty_cash_income: number
     first_payment_income: number
     gpay_income: number
@@ -169,18 +171,22 @@ export function DayBookPage() {
     window.print()
   }
 
-  // Calculate totals by column for footer
-  const incomePettyTotal = (data?.incomes || []).reduce((acc, curr) => acc + (curr.petty_cash_amount || 0), 0)
-  const incomeFirstTotal = (data?.incomes || []).reduce((acc, curr) => acc + (curr.first_payment_amount || 0), 0)
+  // Totals by column for footer (Petty Cash & First Payment carry forward across days)
+  const openingPetty = data?.summary?.opening_petty_cash ?? 0
+  const openingFirst = data?.summary?.opening_first_payment ?? 0
+  const hasOpeningBalance = openingPetty !== 0 || openingFirst !== 0
 
-  const expensePettyTotal = (data?.expenses || []).reduce((acc, curr) => acc + (curr.petty_cash_amount || 0), 0)
-  const expenseFirstTotal = (data?.expenses || []).reduce((acc, curr) => acc + (curr.first_payment_amount || 0), 0)
+  const incomePettyTotal = data?.summary?.petty_cash_income ?? 0
+  const incomeFirstTotal = data?.summary?.first_payment_income ?? 0
+
+  const expensePettyTotal = data?.summary?.petty_cash_expense ?? 0
+  const expenseFirstTotal = data?.summary?.first_payment_expense ?? 0
 
   return (
     <Box sx={{ maxWidth: 1440, mx: 'auto', p: { xs: 1.5, sm: 2.5 } }}>
       <PageHeader
         title="Day Book (Daily Report)"
-        description="Manual daily register of incomes and expenses. Resets to ₹0.00 each new day. Past dates can be selected anytime."
+        description="Manual daily register of incomes and expenses. Petty Cash & First Payment carry forward across days; GPay resets to ₹0.00 each new day."
         actions={
           <Stack direction="row" spacing={1} flexWrap="wrap" sx={{ gap: 1 }}>
             <Button
@@ -478,10 +484,34 @@ export function DayBookPage() {
                       </TableRow>
                     </TableHead>
                     <TableBody>
-                      {data.incomes.length === 0 ? (
+                      {hasOpeningBalance && (
+                        <TableRow sx={{ bgcolor: '#f0fdf4' }}>
+                          <TableCell align="center" sx={{ fontWeight: 700, color: '#166534' }}>B/F</TableCell>
+                          <TableCell sx={{ fontSize: 11.5, color: '#166534', whiteSpace: 'nowrap' }}>{data.date_display}</TableCell>
+                          <TableCell>
+                            <Typography variant="body2" sx={{ fontWeight: 750, color: '#166534' }}>
+                              Opening Balance (Carried Forward)
+                            </Typography>
+                            <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block' }}>
+                              Previous days Petty Cash & First Payment balance
+                            </Typography>
+                          </TableCell>
+                          <TableCell align="right" sx={{ fontWeight: 700, color: openingPetty ? '#15803d' : 'text.disabled' }}>
+                            {openingPetty !== 0 ? openingPetty.toFixed(2) : '—'}
+                          </TableCell>
+                          <TableCell align="right" sx={{ fontWeight: 700, color: openingFirst ? '#854d0e' : 'text.disabled' }}>
+                            {openingFirst !== 0 ? openingFirst.toFixed(2) : '—'}
+                          </TableCell>
+                          <TableCell align="right" sx={{ fontWeight: 750, color: '#15803d' }}>
+                            {(openingPetty + openingFirst).toFixed(2)}
+                          </TableCell>
+                          <TableCell />
+                        </TableRow>
+                      )}
+                      {data.incomes.length === 0 && !hasOpeningBalance ? (
                         <TableRow>
                           <TableCell colSpan={7} align="center" sx={{ py: 4, color: 'text.secondary' }}>
-                            No income recorded for this date (resets to 0 each day).
+                            No income recorded for this date.
                           </TableCell>
                         </TableRow>
                       ) : (
