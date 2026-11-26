@@ -426,12 +426,31 @@ class InJob(NumberedJobModel):
                 self.ReferenceType.CORPORATE: 'C',
                 self.ReferenceType.WALKIN: 'W',
             }.get(self.reference_type, 'R')
-            daily_sequence = type(self).objects.filter(
+            prefix = f'LP({reference_code})-'
+            suffix = f'_{self.job_date:%d%m%Y}'
+            existing_numbers = list(type(self).objects.filter(
                 reference_type=self.reference_type,
                 job_date=self.job_date,
-                job_number__startswith=f'LP({reference_code})-',
-            ).count() + 1
-            self.job_number = f'LP({reference_code})-{daily_sequence:04d}_{self.job_date:%d%m%Y}'
+                job_number__startswith=prefix,
+            ).values_list('job_number', flat=True))
+
+            max_seq = 0
+            for num in existing_numbers:
+                if not num:
+                    continue
+                try:
+                    raw_seq = num[len(prefix):].split('_')[0]
+                    max_seq = max(max_seq, int(raw_seq))
+                except (ValueError, TypeError, IndexError):
+                    pass
+
+            daily_sequence = max_seq + 1
+            candidate = f'{prefix}{daily_sequence:04d}{suffix}'
+            while type(self).objects.filter(job_number=candidate).exists():
+                daily_sequence += 1
+                candidate = f'{prefix}{daily_sequence:04d}{suffix}'
+
+            self.job_number = candidate
             type(self).objects.filter(pk=self.pk).update(job_number=self.job_number)
 
     def __str__(self):

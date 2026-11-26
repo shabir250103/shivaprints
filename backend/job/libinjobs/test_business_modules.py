@@ -653,6 +653,30 @@ class BusinessModuleTests(APITestCase):
         self.assertEqual(first_entry['first_payment_amount'], 200.00)
         self.assertIsNone(first_entry['petty_cash_amount'])
 
+    def test_injob_number_generation_no_duplicate_on_gap_or_deletion(self):
+        """Verify job_number does not collide even if an earlier job was deleted or gaps exist."""
+        from datetime import date
+        target_date = date(2026, 11, 25)
+
+        # Create jobs 1, 2, 3
+        j1 = InJob.objects.create(customer_name='C1', job_type='T1', job_date=target_date, created_by=self.admin)
+        j2 = InJob.objects.create(customer_name='C2', job_type='T2', job_date=target_date, created_by=self.admin)
+        j3 = InJob.objects.create(customer_name='C3', job_type='T3', job_date=target_date, created_by=self.admin)
+
+        self.assertTrue(j1.job_number.startswith('LP(R)-0001_25112026'))
+        self.assertTrue(j2.job_number.startswith('LP(R)-0002_25112026'))
+        self.assertTrue(j3.job_number.startswith('LP(R)-0003_25112026'))
+
+        # Delete job 2 -> remaining count is 2 (jobs 1 and 3)
+        j2.delete()
+        self.assertEqual(InJob.objects.filter(job_date=target_date).count(), 2)
+
+        # Next job must NOT try to use LP(R)-0003_25112026 (which would fail with Duplicate entry)
+        # It must generate LP(R)-0004_25112026!
+        j4 = InJob.objects.create(customer_name='C4', job_type='T4', job_date=target_date, created_by=self.admin)
+        self.assertTrue(j4.job_number.startswith('LP(R)-0004_25112026'))
+
+
 
 
 
