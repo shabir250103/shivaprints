@@ -11,7 +11,6 @@ import ArrowBackRounded from '@mui/icons-material/ArrowBackRounded'
 import ArrowForwardRounded from '@mui/icons-material/ArrowForwardRounded'
 import CalendarTodayRounded from '@mui/icons-material/CalendarTodayRounded'
 import DeleteOutlineRounded from '@mui/icons-material/DeleteOutlineRounded'
-import EditRounded from '@mui/icons-material/EditRounded'
 import AccountBalanceWalletRounded from '@mui/icons-material/AccountBalanceWalletRounded'
 import PrintRounded from '@mui/icons-material/PrintRounded'
 import TrendingUpRounded from '@mui/icons-material/TrendingUpRounded'
@@ -19,6 +18,8 @@ import TrendingDownRounded from '@mui/icons-material/TrendingDownRounded'
 
 import { api, apiError } from '../api/client'
 import { PageHeader } from '../components/PageHeader'
+
+export type PaymentMethodChoice = 'Petty Cash' | 'First Payment' | 'GPay'
 
 interface DayBookItem {
   id: string
@@ -28,8 +29,11 @@ interface DayBookItem {
   date: string
   iso_date: string
   particulars: string
-  payment_method: 'Cash' | 'GPay'
+  payment_method: string
+  account_type: 'petty' | 'first_payment' | 'gpay'
   amount: number
+  petty_cash_amount?: number | null
+  first_payment_amount?: number | null
   account_name: string
   reference_no?: string
   recorded_by?: string
@@ -45,10 +49,16 @@ interface DayBookResponse {
   total_expenses: number
   net_earned: number
   summary: {
-    cash_income: number
+    petty_cash_income: number
+    first_payment_income: number
     gpay_income: number
-    cash_expense: number
+    cash_income: number
+    petty_cash_expense: number
+    first_payment_expense: number
     gpay_expense: number
+    cash_expense: number
+    net_petty_cash: number
+    net_first_payment: number
     net_cash: number
     net_gpay: number
   }
@@ -69,14 +79,14 @@ export function DayBookPage() {
   const queryClient = useQueryClient()
   const todayStr = new Date().toISOString().slice(0, 10)
   const [selectedDate, setSelectedDate] = useState<string>(todayStr)
-  const [methodFilter, setMethodFilter] = useState<'all' | 'Cash' | 'GPay'>('all')
+  const [methodFilter, setMethodFilter] = useState<'all' | 'petty' | 'first_payment' | 'gpay'>('all')
 
   // Manual entry modal state
   const [modalOpen, setModalOpen] = useState(false)
   const [entryType, setEntryType] = useState<'income' | 'expense'>('income')
   const [particulars, setParticulars] = useState('')
   const [amount, setAmount] = useState('')
-  const [paymentMethod, setPaymentMethod] = useState<'Cash' | 'GPay'>('Cash')
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethodChoice>('Petty Cash')
   const [entryDate, setEntryDate] = useState(selectedDate)
   const [referenceNo, setReferenceNo] = useState('')
   const [category, setCategory] = useState('')
@@ -85,18 +95,6 @@ export function DayBookPage() {
   // Delete modal state
   const [deleteTarget, setDeleteTarget] = useState<DayBookItem | null>(null)
   const [deleteError, setDeleteError] = useState('')
-
-  // Edit vendor payment state
-  interface EditingVendorItem {
-    id: number
-    particulars: string
-    amount: string
-    method: 'Cash' | 'GPay'
-    paymentDate: string
-    referenceNo: string
-  }
-  const [editingVendor, setEditingVendor] = useState<EditingVendorItem | null>(null)
-  const [editVendorError, setEditVendorError] = useState('')
 
   const { data, isLoading, error } = useQuery({
     queryKey: ['daybook', selectedDate, methodFilter],
@@ -113,7 +111,6 @@ export function DayBookPage() {
     mutationFn: async () => {
       if (!particulars.trim()) throw new Error('Enter particulars / description.')
       if (!amount || Number(amount) <= 0) throw new Error('Enter a valid positive amount.')
-      if (!['Cash', 'GPay'].includes(paymentMethod)) throw new Error('Payment method must be Cash or GPay.')
 
       await api.post('/daybook/', {
         entry_type: entryType,
@@ -156,64 +153,12 @@ export function DayBookPage() {
     onError: (err) => setDeleteError(apiError(err)),
   })
 
-  // Edit Vendor Payment mutation
-  const editVendorMutation = useMutation({
-    mutationFn: async () => {
-      if (!editingVendor) return
-      const amt = Number(editingVendor.amount)
-      if (isNaN(amt) || amt <= 0) throw new Error('Enter a valid payment amount.')
-      await api.patch(`/vendor-payments/${editingVendor.id}/`, {
-        amount: amt,
-        payment_date: editingVendor.paymentDate,
-        method: editingVendor.method,
-        reference_no: editingVendor.referenceNo.trim(),
-      })
-    },
-    onSuccess: async () => {
-      setEditingVendor(null)
-      setEditVendorError('')
-      await queryClient.invalidateQueries({ queryKey: ['daybook'] })
-      await queryClient.invalidateQueries({ queryKey: ['finance-unified-ledger'] })
-      await queryClient.invalidateQueries({ queryKey: ['resource', 'finance-summary'] })
-      await queryClient.invalidateQueries({ queryKey: ['dashboard'] })
-    },
-    onError: (err) => setEditVendorError(apiError(err)),
-  })
-
-  // Delete Vendor Payment mutation
-  const deleteVendorPaymentMutation = useMutation({
-    mutationFn: async (id: number) => {
-      await api.delete(`/vendor-payments/${id}/`)
-    },
-    onSuccess: async () => {
-      setEditingVendor(null)
-      setEditVendorError('')
-      await queryClient.invalidateQueries({ queryKey: ['daybook'] })
-      await queryClient.invalidateQueries({ queryKey: ['finance-unified-ledger'] })
-      await queryClient.invalidateQueries({ queryKey: ['resource', 'finance-summary'] })
-      await queryClient.invalidateQueries({ queryKey: ['dashboard'] })
-    },
-    onError: (err) => setEditVendorError(apiError(err)),
-  })
-
-  const handleOpenEditVendor = (item: DayBookItem) => {
-    setEditVendorError('')
-    setEditingVendor({
-      id: item.raw_id,
-      particulars: item.particulars,
-      amount: String(item.amount),
-      method: item.payment_method,
-      paymentDate: item.iso_date || selectedDate,
-      referenceNo: item.reference_no || '',
-    })
-  }
-
   const openAddModal = (type: 'income' | 'expense') => {
     setEntryType(type)
     setEntryDate(selectedDate)
     setParticulars('')
     setAmount('')
-    setPaymentMethod('Cash')
+    setPaymentMethod('Petty Cash')
     setReferenceNo('')
     setCategory('')
     setFormError('')
@@ -224,11 +169,18 @@ export function DayBookPage() {
     window.print()
   }
 
+  // Calculate totals by column for footer
+  const incomePettyTotal = (data?.incomes || []).reduce((acc, curr) => acc + (curr.petty_cash_amount || 0), 0)
+  const incomeFirstTotal = (data?.incomes || []).reduce((acc, curr) => acc + (curr.first_payment_amount || 0), 0)
+
+  const expensePettyTotal = (data?.expenses || []).reduce((acc, curr) => acc + (curr.petty_cash_amount || 0), 0)
+  const expenseFirstTotal = (data?.expenses || []).reduce((acc, curr) => acc + (curr.first_payment_amount || 0), 0)
+
   return (
-    <Box sx={{ maxWidth: 1400, mx: 'auto', p: { xs: 1.5, sm: 2.5 } }}>
+    <Box sx={{ maxWidth: 1440, mx: 'auto', p: { xs: 1.5, sm: 2.5 } }}>
       <PageHeader
         title="Day Book (Daily Report)"
-        description="Daily register of customer & manual incomes, supplier & manual expenses, with Cash and GPay tracking."
+        description="Manual daily register of incomes and expenses. Resets to ₹0.00 each new day. Past dates can be selected anytime."
         actions={
           <Stack direction="row" spacing={1} flexWrap="wrap" sx={{ gap: 1 }}>
             <Button
@@ -320,10 +272,10 @@ export function DayBookPage() {
             </Button>
           </Stack>
 
-          {/* Payment Method Filter */}
+          {/* Account / Mode Filter */}
           <Stack direction="row" spacing={1} alignItems="center">
             <Typography variant="body2" color="text.secondary" sx={{ fontWeight: 600, mr: 0.5 }}>
-              Payment Mode:
+              Account:
             </Typography>
             <ToggleButtonGroup
               size="small"
@@ -333,12 +285,15 @@ export function DayBookPage() {
               sx={{ height: 36 }}
             >
               <ToggleButton value="all" sx={{ px: 1.5, textTransform: 'none', fontWeight: 600 }}>
-                All Modes
+                All Accounts
               </ToggleButton>
-              <ToggleButton value="Cash" sx={{ px: 1.5, textTransform: 'none', fontWeight: 600 }}>
-                💵 Cash
+              <ToggleButton value="petty" sx={{ px: 1.5, textTransform: 'none', fontWeight: 600 }}>
+                💵 Petty Cash
               </ToggleButton>
-              <ToggleButton value="GPay" sx={{ px: 1.5, textTransform: 'none', fontWeight: 600 }}>
+              <ToggleButton value="first_payment" sx={{ px: 1.5, textTransform: 'none', fontWeight: 600 }}>
+                🙏 First Payment
+              </ToggleButton>
+              <ToggleButton value="gpay" sx={{ px: 1.5, textTransform: 'none', fontWeight: 600 }}>
                 📱 GPay
               </ToggleButton>
             </ToggleButtonGroup>
@@ -374,8 +329,11 @@ export function DayBookPage() {
                       <Typography variant="h5" sx={{ color: '#15803d', fontWeight: 750, mt: 0.3 }}>
                         {formatINR(data.total_income)}
                       </Typography>
+                      <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.3 }}>
+                        Petty Cash: {formatINR(data.summary.petty_cash_income)} · First Payment: {formatINR(data.summary.first_payment_income)}
+                      </Typography>
                       <Typography variant="caption" color="text.secondary">
-                        Cash: {formatINR(data.summary.cash_income)} · GPay: {formatINR(data.summary.gpay_income)}
+                        GPay: {formatINR(data.summary.gpay_income)}
                       </Typography>
                     </Box>
                     <TrendingUpRounded sx={{ fontSize: 36, color: '#22c55e', opacity: 0.8 }} />
@@ -395,8 +353,11 @@ export function DayBookPage() {
                       <Typography variant="h5" sx={{ color: '#b91c1c', fontWeight: 750, mt: 0.3 }}>
                         {formatINR(data.total_expenses)}
                       </Typography>
+                      <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.3 }}>
+                        Petty Cash: {formatINR(data.summary.petty_cash_expense)} · First Payment: {formatINR(data.summary.first_payment_expense)}
+                      </Typography>
                       <Typography variant="caption" color="text.secondary">
-                        Cash: {formatINR(data.summary.cash_expense)} · GPay: {formatINR(data.summary.gpay_expense)}
+                        GPay: {formatINR(data.summary.gpay_expense)}
                       </Typography>
                     </Box>
                     <TrendingDownRounded sx={{ fontSize: 36, color: '#ef4444', opacity: 0.8 }} />
@@ -439,8 +400,11 @@ export function DayBookPage() {
                       >
                         {formatINR(data.net_earned)}
                       </Typography>
+                      <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.3 }}>
+                        Petty Cash: {formatINR(data.summary.net_petty_cash)} · First Payment: {formatINR(data.summary.net_first_payment)}
+                      </Typography>
                       <Typography variant="caption" color="text.secondary">
-                        Net Cash: {formatINR(data.summary.net_cash)} · Net GPay: {formatINR(data.summary.net_gpay)}
+                        GPay: {formatINR(data.summary.net_gpay)}
                       </Typography>
                     </Box>
                     <AccountBalanceWalletRounded
@@ -456,7 +420,7 @@ export function DayBookPage() {
             </Grid>
           </Grid>
 
-          {/* MAIN TWO-COLUMN DAILY REPORT (Matching User-Uploaded Image Format) */}
+          {/* MAIN TWO-COLUMN DAILY REPORT WITH PETTY CASH & FIRST PAYMENT CLASSIFICATION */}
           <Paper
             elevation={1}
             sx={{
@@ -503,51 +467,43 @@ export function DayBookPage() {
                 <TableContainer sx={{ flexGrow: 1 }}>
                   <Table size="small">
                     <TableHead sx={{ bgcolor: '#f8fafc' }}>
-                      <TableRow sx={{ '& th': { fontWeight: 700, fontSize: 12, borderBottom: '1.5px solid #cbd5e1' } }}>
-                        <TableCell width={50} align="center">Sno</TableCell>
-                        <TableCell width={90}>Date</TableCell>
+                      <TableRow sx={{ '& th': { fontWeight: 700, fontSize: 11.5, borderBottom: '1.5px solid #cbd5e1' } }}>
+                        <TableCell width={45} align="center">Sno</TableCell>
+                        <TableCell width={85}>Date</TableCell>
                         <TableCell>Income (Particulars)</TableCell>
-                        <TableCell width={80}>Method</TableCell>
-                        <TableCell width={90} align="right">Amt</TableCell>
-                        <TableCell width={40} align="center"></TableCell>
+                        <TableCell width={90} align="right">Petty Cash</TableCell>
+                        <TableCell width={95} align="right">First Payment</TableCell>
+                        <TableCell width={85} align="right">Amt</TableCell>
+                        <TableCell width={35} align="center"></TableCell>
                       </TableRow>
                     </TableHead>
                     <TableBody>
                       {data.incomes.length === 0 ? (
                         <TableRow>
-                          <TableCell colSpan={6} align="center" sx={{ py: 4, color: 'text.secondary' }}>
-                            No income recorded for this date.
+                          <TableCell colSpan={7} align="center" sx={{ py: 4, color: 'text.secondary' }}>
+                            No income recorded for this date (resets to 0 each day).
                           </TableCell>
                         </TableRow>
                       ) : (
                         data.incomes.map((item) => (
                           <TableRow key={item.id} hover sx={{ '&:last-child td': { borderBottom: 0 } }}>
                             <TableCell align="center" sx={{ fontWeight: 600 }}>{item.sno}</TableCell>
-                            <TableCell sx={{ fontSize: 12, whiteSpace: 'nowrap' }}>{item.date}</TableCell>
+                            <TableCell sx={{ fontSize: 11.5, whiteSpace: 'nowrap' }}>{item.date}</TableCell>
                             <TableCell>
                               <Typography variant="body2" sx={{ fontWeight: 650 }}>
                                 {item.particulars}
                               </Typography>
-                              {item.source_type === 'customer_payment' ? (
-                                <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block' }}>
-                                  Customer Receipt · {item.account_name}
-                                </Typography>
-                              ) : (
-                                <Typography variant="caption" sx={{ color: 'primary.main', display: 'block' }}>
-                                  Manual Entry · {item.account_name}
-                                </Typography>
-                              )}
+                              <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block' }}>
+                                {item.payment_method} · {item.account_name}
+                              </Typography>
                             </TableCell>
-                            <TableCell>
-                              <Chip
-                                size="small"
-                                label={item.payment_method === 'Cash' ? '💵 Cash' : '📱 GPay'}
-                                color={item.payment_method === 'Cash' ? 'default' : 'primary'}
-                                variant="outlined"
-                                sx={{ fontSize: 11, height: 22, fontWeight: 650 }}
-                              />
+                            <TableCell align="right" sx={{ fontWeight: 650, color: item.petty_cash_amount ? '#15803d' : 'text.disabled' }}>
+                              {item.petty_cash_amount != null ? item.petty_cash_amount.toFixed(2) : '—'}
                             </TableCell>
-                            <TableCell align="right" sx={{ fontWeight: 700, color: '#15803d' }}>
+                            <TableCell align="right" sx={{ fontWeight: 650, color: item.first_payment_amount ? '#854d0e' : 'text.disabled' }}>
+                              {item.first_payment_amount != null ? item.first_payment_amount.toFixed(2) : '—'}
+                            </TableCell>
+                            <TableCell align="right" sx={{ fontWeight: 750, color: '#15803d' }}>
                               {item.amount.toFixed(2)}
                             </TableCell>
                             <TableCell align="center" sx={{ px: 0 }}>
@@ -566,7 +522,7 @@ export function DayBookPage() {
                   </Table>
                 </TableContainer>
 
-                {/* Left Total */}
+                {/* Left Total Footer */}
                 <Box
                   sx={{
                     px: 2,
@@ -576,14 +532,24 @@ export function DayBookPage() {
                     display: 'flex',
                     justifyContent: 'space-between',
                     alignItems: 'center',
+                    flexWrap: 'wrap',
+                    gap: 1,
                   }}
                 >
                   <Typography variant="subtitle2" sx={{ fontWeight: 750, textTransform: 'uppercase' }}>
                     Total Income
                   </Typography>
-                  <Typography variant="subtitle1" sx={{ fontWeight: 800, color: '#15803d' }}>
-                    {data.total_income.toFixed(2)}
-                  </Typography>
+                  <Stack direction="row" spacing={2} alignItems="center">
+                    <Typography variant="caption" sx={{ fontWeight: 650, color: '#15803d' }}>
+                      Petty: ₹{incomePettyTotal.toFixed(2)}
+                    </Typography>
+                    <Typography variant="caption" sx={{ fontWeight: 650, color: '#854d0e' }}>
+                      First: ₹{incomeFirstTotal.toFixed(2)}
+                    </Typography>
+                    <Typography variant="subtitle1" sx={{ fontWeight: 800, color: '#15803d' }}>
+                      ₹{data.total_income.toFixed(2)}
+                    </Typography>
+                  </Stack>
                 </Box>
               </Grid>
 
@@ -603,61 +569,46 @@ export function DayBookPage() {
                 <TableContainer sx={{ flexGrow: 1 }}>
                   <Table size="small">
                     <TableHead sx={{ bgcolor: '#f8fafc' }}>
-                      <TableRow sx={{ '& th': { fontWeight: 700, fontSize: 12, borderBottom: '1.5px solid #cbd5e1' } }}>
-                        <TableCell width={50} align="center">Sno</TableCell>
-                        <TableCell width={90}>Date</TableCell>
+                      <TableRow sx={{ '& th': { fontWeight: 700, fontSize: 11.5, borderBottom: '1.5px solid #cbd5e1' } }}>
+                        <TableCell width={45} align="center">Sno</TableCell>
+                        <TableCell width={85}>Date</TableCell>
                         <TableCell>Expenses (Particulars)</TableCell>
-                        <TableCell width={80}>Method</TableCell>
-                        <TableCell width={90} align="right">Amt</TableCell>
-                        <TableCell width={40} align="center"></TableCell>
+                        <TableCell width={90} align="right">Petty Cash</TableCell>
+                        <TableCell width={95} align="right">First Payment</TableCell>
+                        <TableCell width={85} align="right">Amt</TableCell>
+                        <TableCell width={35} align="center"></TableCell>
                       </TableRow>
                     </TableHead>
                     <TableBody>
                       {data.expenses.length === 0 ? (
                         <TableRow>
-                          <TableCell colSpan={6} align="center" sx={{ py: 4, color: 'text.secondary' }}>
-                            No expenses recorded for this date.
+                          <TableCell colSpan={7} align="center" sx={{ py: 4, color: 'text.secondary' }}>
+                            No expenses recorded for this date (resets to 0 each day).
                           </TableCell>
                         </TableRow>
                       ) : (
                         data.expenses.map((item) => (
                           <TableRow key={item.id} hover sx={{ '&:last-child td': { borderBottom: 0 } }}>
                             <TableCell align="center" sx={{ fontWeight: 600 }}>{item.sno}</TableCell>
-                            <TableCell sx={{ fontSize: 12, whiteSpace: 'nowrap' }}>{item.date}</TableCell>
+                            <TableCell sx={{ fontSize: 11.5, whiteSpace: 'nowrap' }}>{item.date}</TableCell>
                             <TableCell>
                               <Typography variant="body2" sx={{ fontWeight: 650 }}>
                                 {item.particulars}
                               </Typography>
-                              {item.source_type === 'vendor_payment' ? (
-                                <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block' }}>
-                                  Supplier Payment · {item.account_name}
-                                </Typography>
-                              ) : (
-                                <Typography variant="caption" sx={{ color: 'error.main', display: 'block' }}>
-                                  Manual Expense · {item.account_name}
-                                </Typography>
-                              )}
+                              <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block' }}>
+                                {item.payment_method} · {item.account_name}
+                              </Typography>
                             </TableCell>
-                            <TableCell>
-                              <Chip
-                                size="small"
-                                label={item.payment_method === 'Cash' ? '💵 Cash' : '📱 GPay'}
-                                color={item.payment_method === 'Cash' ? 'default' : 'primary'}
-                                variant="outlined"
-                                sx={{ fontSize: 11, height: 22, fontWeight: 650 }}
-                              />
+                            <TableCell align="right" sx={{ fontWeight: 650, color: item.petty_cash_amount ? '#b91c1c' : 'text.disabled' }}>
+                              {item.petty_cash_amount != null ? item.petty_cash_amount.toFixed(2) : '—'}
                             </TableCell>
-                            <TableCell align="right" sx={{ fontWeight: 700, color: '#b91c1c' }}>
+                            <TableCell align="right" sx={{ fontWeight: 650, color: item.first_payment_amount ? '#854d0e' : 'text.disabled' }}>
+                              {item.first_payment_amount != null ? item.first_payment_amount.toFixed(2) : '—'}
+                            </TableCell>
+                            <TableCell align="right" sx={{ fontWeight: 750, color: '#b91c1c' }}>
                               {item.amount.toFixed(2)}
                             </TableCell>
-                            <TableCell align="center" sx={{ px: 0, whiteSpace: 'nowrap' }}>
-                              {item.source_type === 'vendor_payment' && (
-                                <Tooltip title="Edit Supplier Payment">
-                                  <IconButton size="small" color="primary" onClick={() => handleOpenEditVendor(item)}>
-                                    <EditRounded fontSize="small" />
-                                  </IconButton>
-                                </Tooltip>
-                              )}
+                            <TableCell align="center" sx={{ px: 0 }}>
                               {item.can_delete && (
                                 <Tooltip title="Delete manual entry">
                                   <IconButton size="small" color="error" onClick={() => setDeleteTarget(item)}>
@@ -673,7 +624,7 @@ export function DayBookPage() {
                   </Table>
                 </TableContainer>
 
-                {/* Right Total */}
+                {/* Right Total Footer */}
                 <Box
                   sx={{
                     px: 2,
@@ -683,14 +634,24 @@ export function DayBookPage() {
                     display: 'flex',
                     justifyContent: 'space-between',
                     alignItems: 'center',
+                    flexWrap: 'wrap',
+                    gap: 1,
                   }}
                 >
                   <Typography variant="subtitle2" sx={{ fontWeight: 750, textTransform: 'uppercase' }}>
                     Total Expenses
                   </Typography>
-                  <Typography variant="subtitle1" sx={{ fontWeight: 800, color: '#b91c1c' }}>
-                    {data.total_expenses.toFixed(2)}
-                  </Typography>
+                  <Stack direction="row" spacing={2} alignItems="center">
+                    <Typography variant="caption" sx={{ fontWeight: 650, color: '#b91c1c' }}>
+                      Petty: ₹{expensePettyTotal.toFixed(2)}
+                    </Typography>
+                    <Typography variant="caption" sx={{ fontWeight: 650, color: '#854d0e' }}>
+                      First: ₹{expenseFirstTotal.toFixed(2)}
+                    </Typography>
+                    <Typography variant="subtitle1" sx={{ fontWeight: 800, color: '#b91c1c' }}>
+                      ₹{data.total_expenses.toFixed(2)}
+                    </Typography>
+                  </Stack>
                 </Box>
               </Grid>
             </Grid>
@@ -708,16 +669,21 @@ export function DayBookPage() {
                 gap: 1,
               }}
             >
-              <Typography
-                variant="h6"
-                sx={{
-                  fontWeight: 800,
-                  color: data.net_earned >= 0 ? '#065f46' : '#9f1239',
-                  letterSpacing: 0.5,
-                }}
-              >
-                {data.date_display} Earned
-              </Typography>
+              <Box>
+                <Typography
+                  variant="h6"
+                  sx={{
+                    fontWeight: 800,
+                    color: data.net_earned >= 0 ? '#065f46' : '#9f1239',
+                    letterSpacing: 0.5,
+                  }}
+                >
+                  {data.date_display} Earned: {formatINR(data.net_earned)}
+                </Typography>
+                <Typography variant="caption" color="text.secondary">
+                  Petty Cash Net: {formatINR(data.summary.net_petty_cash)} · First Payment Net: {formatINR(data.summary.net_first_payment)} · GPay Net: {formatINR(data.summary.net_gpay)}
+                </Typography>
+              </Box>
               <Typography
                 variant="h5"
                 sx={{
@@ -800,21 +766,30 @@ export function DayBookPage() {
               inputProps={{ min: '0.01', step: '0.01' }}
             />
 
-            {/* Payment Method (ONLY Cash and GPay) */}
+            {/* Payment Method / Account (Petty Cash, First Payment, GPay) */}
             <FormControl fullWidth required>
-              <InputLabel id="payment-method-label">Payment Method</InputLabel>
+              <InputLabel id="payment-method-label">Payment Mode / Account Classification</InputLabel>
               <Select
                 labelId="payment-method-label"
-                label="Payment Method"
+                label="Payment Mode / Account Classification"
                 value={paymentMethod}
-                onChange={(e) => setPaymentMethod(e.target.value as 'Cash' | 'GPay')}
+                onChange={(e) => setPaymentMethod(e.target.value as PaymentMethodChoice)}
               >
-                <MenuItem value="Cash">
+                <MenuItem value="Petty Cash">
                   <Stack direction="row" spacing={1} alignItems="center">
                     <span>💵</span>
                     <Box>
-                      <Typography variant="body2" sx={{ fontWeight: 650 }}>Cash</Typography>
-                      <Typography variant="caption" color="text.secondary">Routes to Cash 2 - Petty Cash Drawer</Typography>
+                      <Typography variant="body2" sx={{ fontWeight: 650 }}>Petty Cash</Typography>
+                      <Typography variant="caption" color="text.secondary">Classified to Petty Cash column & Cash 2 drawer</Typography>
+                    </Box>
+                  </Stack>
+                </MenuItem>
+                <MenuItem value="First Payment">
+                  <Stack direction="row" spacing={1} alignItems="center">
+                    <span>🙏</span>
+                    <Box>
+                      <Typography variant="body2" sx={{ fontWeight: 650 }}>First Payment (God's Account)</Typography>
+                      <Typography variant="caption" color="text.secondary">Classified to First Payment column & Cash 3 account</Typography>
                     </Box>
                   </Stack>
                 </MenuItem>
@@ -822,8 +797,8 @@ export function DayBookPage() {
                   <Stack direction="row" spacing={1} alignItems="center">
                     <span>📱</span>
                     <Box>
-                      <Typography variant="body2" sx={{ fontWeight: 650 }}>GPay</Typography>
-                      <Typography variant="caption" color="text.secondary">Routes to Cash 1 - Net Bank / UPI Cash</Typography>
+                      <Typography variant="body2" sx={{ fontWeight: 650 }}>GPay / UPI (Bank)</Typography>
+                      <Typography variant="caption" color="text.secondary">Routes to Cash 1 - Net Bank / UPI account</Typography>
                     </Box>
                   </Stack>
                 </MenuItem>
@@ -907,93 +882,6 @@ export function DayBookPage() {
           >
             {deleteMutation.isPending ? 'Deleting…' : 'Delete'}
           </Button>
-        </DialogActions>
-      </Dialog>
-
-      {/* DIALOG: Edit Supplier Payment */}
-      <Dialog open={Boolean(editingVendor)} onClose={() => setEditingVendor(null)} maxWidth="sm" fullWidth>
-        <DialogTitle sx={{ fontWeight: 800 }}>Edit Supplier Payment</DialogTitle>
-        <DialogContent sx={{ pt: 1 }}>
-          {editVendorError && <Alert severity="error" sx={{ mb: 2 }}>{editVendorError}</Alert>}
-          {editingVendor && (
-            <Stack spacing={2} sx={{ mt: 1 }}>
-              <Paper variant="outlined" sx={{ p: 1.5, bgcolor: '#f8fafc', borderRadius: 2 }}>
-                <Typography variant="caption" color="text.secondary" fontWeight={700}>PARTICULARS / SUPPLIER</Typography>
-                <Typography variant="subtitle2" fontWeight={800}>{editingVendor.particulars}</Typography>
-              </Paper>
-
-              <TextField
-                label="Payment Amount (₹)"
-                type="number"
-                fullWidth
-                size="small"
-                required
-                value={editingVendor.amount}
-                onChange={(e) => setEditingVendor({ ...editingVendor, amount: e.target.value })}
-                slotProps={{ htmlInput: { min: 0.01, step: 0.01 } }}
-              />
-
-              <FormControl fullWidth size="small">
-                <InputLabel>Payment Mode</InputLabel>
-                <Select
-                  value={editingVendor.method}
-                  label="Payment Mode"
-                  onChange={(e) => setEditingVendor({ ...editingVendor, method: e.target.value as 'Cash' | 'GPay' })}
-                >
-                  <MenuItem value="Cash">💵 Cash (Petty Cash Drawer)</MenuItem>
-                  <MenuItem value="GPay">📱 GPay (Net Bank / UPI)</MenuItem>
-                </Select>
-              </FormControl>
-
-              <TextField
-                label="Payment Date"
-                type="date"
-                fullWidth
-                size="small"
-                required
-                value={editingVendor.paymentDate}
-                onChange={(e) => setEditingVendor({ ...editingVendor, paymentDate: e.target.value })}
-                slotProps={{ inputLabel: { shrink: true } }}
-              />
-
-              <TextField
-                label="Reference / Transaction Note"
-                placeholder="UPI ID, Cheque No, Voucher #..."
-                fullWidth
-                size="small"
-                value={editingVendor.referenceNo}
-                onChange={(e) => setEditingVendor({ ...editingVendor, referenceNo: e.target.value })}
-              />
-            </Stack>
-          )}
-        </DialogContent>
-        <DialogActions sx={{ px: 3, pb: 2.5, justifyContent: 'space-between' }}>
-          {editingVendor && (
-            <Button
-              color="error"
-              startIcon={<DeleteOutlineRounded />}
-              onClick={() => {
-                if (window.confirm('Delete this supplier payment? This will reverse the cash account deduction and restore the supplier pending balance.')) {
-                  deleteVendorPaymentMutation.mutate(editingVendor.id)
-                }
-              }}
-              disabled={deleteVendorPaymentMutation.isPending || editVendorMutation.isPending}
-            >
-              Delete Payment
-            </Button>
-          )}
-          <Stack direction="row" spacing={1}>
-            <Button onClick={() => setEditingVendor(null)} color="inherit">
-              Cancel
-            </Button>
-            <Button
-              variant="contained"
-              onClick={() => editVendorMutation.mutate()}
-              disabled={deleteVendorPaymentMutation.isPending || editVendorMutation.isPending}
-            >
-              {editVendorMutation.isPending ? 'Saving...' : 'Save Changes'}
-            </Button>
-          </Stack>
         </DialogActions>
       </Dialog>
     </Box>

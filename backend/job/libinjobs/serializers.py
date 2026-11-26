@@ -474,6 +474,8 @@ class InJobSerializer(serializers.ModelSerializer):
         if data.get('wastage_operator') == 'machine':
             data['is_machine_wastage'] = True
             data['wastage_operator'] = None
+        if data.get('delivery_time') == '':
+            data['delivery_time'] = None
         return super().to_internal_value(data)
 
     def validate(self, attrs):
@@ -649,7 +651,7 @@ class InJobSerializer(serializers.ModelSerializer):
                     payment_date=timezone.localdate(), user=req_user, method=method, cash_account=acc
                 )
 
-        if {'quantity', 'stock_item', 'gsm', 'paper_type', 'printing_status'}.intersection(validated_data):
+        if {'quantity', 'sheet_count', 'stock_item', 'gsm', 'paper_type', 'printing_status'}.intersection(validated_data):
             from .services import deduct_stock_for_in_job, restore_stock_for_in_job
             req_user = getattr(self.context.get('request'), 'user', None)
             if job.printing_status == InJob.ProductionStatus.CANCELLED:
@@ -758,6 +760,12 @@ class OutJobSerializer(serializers.ModelSerializer):
             'branch',
         )
 
+    def to_internal_value(self, data):
+        data = data.copy() if hasattr(data, 'copy') else dict(data)
+        if data.get('delivery_time') == '':
+            data['delivery_time'] = None
+        return super().to_internal_value(data)
+
     def validate(self, attrs):
         request = self.context.get('request')
         if request and not request.user.is_superuser and self.ADMIN_FIELDS.intersection(self.initial_data):
@@ -766,7 +774,7 @@ class OutJobSerializer(serializers.ModelSerializer):
             attrs['vendor'] = attrs['supplier'].name
         elif self.instance and 'vendor' in attrs and attrs['vendor'] != self.instance.vendor and 'supplier' not in attrs:
             attrs['supplier'] = None
-        for field in ('contact_number', 'description', 'transport_details', 'remarks', 'invoice_no'):
+        for field in ('contact_number', 'description', 'transport_details', 'remarks', 'invoice_no', 'delivery_time'):
             if attrs.get(field) == '':
                 attrs[field] = None
         customer = attrs.get('customer')
@@ -1087,8 +1095,22 @@ class PipelineToOutJobSerializer(serializers.Serializer):
 class DeliverySerializer(serializers.ModelSerializer):
     job_number = serializers.SerializerMethodField()
     job_type = serializers.SerializerMethodField()
+    job_value = serializers.SerializerMethodField()
     invoice_id = serializers.SerializerMethodField()
     invoice_no = serializers.SerializerMethodField()
+
+    def get_job_number(self, obj):
+        return obj.job.job_number if obj.job else ''
+
+    def get_job_type(self, obj):
+        if not obj.job:
+            return ''
+        return getattr(obj.job, 'job_type', '') or ('In Job' if obj.in_job_id else 'Out Job')
+
+    def get_job_value(self, obj):
+        if not obj.job:
+            return Decimal('0.00')
+        return getattr(obj.job, 'total_amount', Decimal('0.00')) or Decimal('0.00')
 
     def get_invoice_id(self, delivery):
         job = delivery.in_job or delivery.out_job
@@ -1134,12 +1156,6 @@ class DeliverySerializer(serializers.ModelSerializer):
             if not paid:
                 raise serializers.ValidationError({'status': 'Full customer payment is required before releasing a delivery.'})
         return attrs
-
-    def get_job_number(self, obj):
-        return obj.job.job_number
-
-    def get_job_type(self, obj):
-        return 'in' if obj.in_job_id else 'out'
 
 
 class StockMovementSerializer(serializers.ModelSerializer):

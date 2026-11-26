@@ -563,5 +563,96 @@ class BusinessModuleTests(APITestCase):
         self.assertEqual(in_job_zero.payment_status, 'partial')
         self.assertEqual(in_job_zero.payments.count(), 1)
 
+    def test_delivery_time_job_value_sheet_count_stock_and_daybook(self):
+        """Verify delivery time on jobs, job value & type on deliveries, stock deduction by sheet count, and manual DayBook classification."""
+        from datetime import time
+        from .models import Delivery, StockCategory
+
+        # 1. Delivery time on InJob and OutJob
+        in_job = InJob.objects.create(
+            customer_name='Delivery Time Client', job_type='Brochures',
+            quantity=100, sheet_count=25, delivery_time=time(15, 30),
+            total_amount=Decimal('800.00'), created_by=self.admin,
+        )
+        self.assertEqual(in_job.delivery_time, time(15, 30))
+
+        out_job = OutJob.objects.create(
+            customer_name='Out Delivery Client', vendor='Vendor A',
+            job_type='Sign Board', quantity=2, delivery_time=time(18, 0),
+            total_amount=Decimal('1500.00'), created_by=self.admin,
+        )
+        self.assertEqual(out_job.delivery_time, time(18, 0))
+
+        # 2. Delivery grid serializer has job_value and job_type
+        deliv = Delivery.objects.create(
+            in_job=in_job, contact_person='Receiver', created_by=self.admin,
+        )
+        resp_deliv = self.client.get(reverse('libinjobs:delivery-detail', args=(deliv.pk,)))
+        self.assertEqual(resp_deliv.status_code, 200)
+        self.assertEqual(resp_deliv.data['job_type'], 'Brochures')
+        self.assertEqual(Decimal(str(resp_deliv.data['job_value'])), Decimal('800.00'))
+
+        # 3. Stock deduction uses sheet_count instead of quantity
+        cat = StockCategory.objects.create(name='Board')
+        stock = StockItem.objects.create(name='300 GSM Art Board', category=cat, current_stock=Decimal('500.00'))
+        
+        # Create InJob with quantity 500 cards, but sheet_count 40 sheets
+        resp_injob = self.client.post(reverse('libinjobs:injob-list'), {
+            'customer_name': 'Stock Sheet Client',
+            'job_type': 'Visiting Cards',
+            'stock_item': stock.pk,
+            'quantity': 500,
+            'sheet_count': 40,
+            'side_mode': 'SS',
+            'delivery_time': '16:45',
+        }, format='json')
+        self.assertEqual(resp_injob.status_code, 201, resp_injob.data)
+        stock.refresh_from_db()
+        # Should deduct 40 sheets, NOT 500! Balance = 500 - 40 = 460
+        self.assertEqual(stock.current_stock, Decimal('460.00'))
+
+        # 4. DayBook is purely manual, does not link customer payments, resets to 0 on new date
+        # Check an empty date
+        resp_db_empty = self.client.get(reverse('libinjobs:daybook-list'), {'date': '2026-11-25'})
+        self.assertEqual(resp_db_empty.status_code, 200)
+        self.assertEqual(resp_db_empty.data['total_income'], 0)
+        self.assertEqual(resp_db_empty.data['total_expenses'], 0)
+        self.assertEqual(len(resp_db_empty.data['incomes']), 0)
+
+        # Create manual entry with Petty Cash
+        resp_add_petty = self.client.post(reverse('libinjobs:daybook-list'), {
+            'entry_type': 'income',
+            'particulars': 'Luxe Scrap Sale',
+            'amount': '300.00',
+            'payment_method': 'Petty Cash',
+            'date': '2026-11-25',
+        }, format='json')
+        self.assertEqual(resp_add_petty.status_code, 201)
+
+        # Create manual entry with First Payment
+        resp_add_first = self.client.post(reverse('libinjobs:daybook-list'), {
+            'entry_type': 'income',
+            'particulars': 'Pooja First Receipt',
+            'amount': '200.00',
+            'payment_method': 'First Payment',
+            'date': '2026-11-25',
+        }, format='json')
+        self.assertEqual(resp_add_first.status_code, 201)
+
+        # Retrieve DayBook and verify classification
+        resp_db = self.client.get(reverse('libinjobs:daybook-list'), {'date': '2026-11-25'})
+        self.assertEqual(resp_db.status_code, 200)
+        self.assertEqual(resp_db.data['total_income'], 500.00)
+        self.assertEqual(len(resp_db.data['incomes']), 2)
+
+        petty_entry = next(i for i in resp_db.data['incomes'] if i['particulars'] == 'Luxe Scrap Sale')
+        self.assertEqual(petty_entry['petty_cash_amount'], 300.00)
+        self.assertIsNone(petty_entry['first_payment_amount'])
+
+        first_entry = next(i for i in resp_db.data['incomes'] if i['particulars'] == 'Pooja First Receipt')
+        self.assertEqual(first_entry['first_payment_amount'], 200.00)
+        self.assertIsNone(first_entry['petty_cash_amount'])
+
+
 
 

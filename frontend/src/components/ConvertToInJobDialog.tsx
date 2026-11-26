@@ -227,6 +227,7 @@ function initialForm(row?: ApiRecord): Form {
     delivery_lp_office: Boolean(row?.delivery_lp_office),
     delivery_porter: Boolean(row?.delivery_porter),
     delivery_courier: Boolean(row?.delivery_courier),
+    delivery_time: String(row?.delivery_time || ''),
     total_amount: String(row?.total_amount ?? '0'),
     advance: String(row?.advance ?? '0'),
     payment_method: String(row?.payment_method || 'Cash'),
@@ -626,6 +627,7 @@ export function ConvertToInJobDialog({ row, pending, error, page = false, standa
         </Section>
         <Section title="Delivery">
           <Box sx={{ gridColumn: '1 / -1' }}>{checkbox('delivery_lp_office', 'LP Office')}{checkbox('delivery_porter', 'Porter')}{checkbox('delivery_courier', 'Courier')}</Box>
+          {field('delivery_time', 'Delivery Time', { type: 'time', slotProps: { inputLabel: { shrink: true } } })}
           <Typography color="text.secondary" fontSize={12} sx={{ gridColumn: '1 / -1' }}>Leave all unchecked for customer pickup. Add delivery details in the Delivery module when the job is ready.</Typography>
         </Section>
         {canShowPayments && <Section title="Finance">

@@ -68,6 +68,7 @@ export const resources: Record<string, ResourceConfig> = {
       { key: 'finishing_status', label: 'Finishing', kind: 'status' },
       { key: 'designer_display', label: 'Designer' }, { key: 'printing_operator_display', label: 'Printing Operator' },
       { key: 'wastage_count', label: 'Wastage' }, { key: 'wastage_operator_display', label: 'Wastage Done By' },
+      { key: 'delivery_time', label: 'Delivery Time' },
     ],
     fields: [
       { name: 'customer_name', label: 'Customer name', required: true }, { name: 'contact_number', label: 'Contact number' },
@@ -109,7 +110,8 @@ export const resources: Record<string, ResourceConfig> = {
       { key: 'payment_status', label: 'Customer Payment', kind: 'status' },
       { key: 'payment_method', label: 'Cust. Method' },
       { key: 'vendor_payment_status', label: 'Vendor Payment', kind: 'status' },
-      { key: 'delivery_date', label: 'Delivery Time', kind: 'date' },
+      { key: 'delivery_date', label: 'Delivery Date', kind: 'date' },
+      { key: 'delivery_time', label: 'Delivery Time' },
     ],
     fields: [
       { name: 'customer_name', label: 'Customer name', required: true }, { name: 'contact_number', label: 'Contact number' },
@@ -258,9 +260,14 @@ export const resources: Record<string, ResourceConfig> = {
     title: 'Deliveries', singular: 'Delivery', permission: 'delivery', endpoint: '/deliveries/',
     description: 'Schedule, dispatch, and confirm completed deliveries.',
     columns: [
-      { key: 'job_number', label: 'Job no.' }, { key: 'delivery_date', label: 'Delivery date', kind: 'date' },
-      { key: 'status', label: 'Status', kind: 'status' }, { key: 'contact_person', label: 'Contact' },
-      { key: 'method', label: 'Method' }, { key: 'delivery_charges', label: 'Charges', kind: 'money' },
+      { key: 'job_number', label: 'Job no.' },
+      { key: 'job_type', label: 'Job Type' },
+      { key: 'job_value', label: 'Job Value', kind: 'money' },
+      { key: 'delivery_date', label: 'Delivery date', kind: 'date' },
+      { key: 'status', label: 'Status', kind: 'status' },
+      { key: 'contact_person', label: 'Contact' },
+      { key: 'method', label: 'Method' },
+      { key: 'delivery_charges', label: 'Charges', kind: 'money' },
     ],
     fields: [
       { name: 'in_job', label: 'In job ID', type: 'number' }, { name: 'out_job', label: 'Out job ID', type: 'number' },

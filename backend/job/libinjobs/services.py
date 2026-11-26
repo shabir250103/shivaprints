@@ -439,7 +439,7 @@ def deduct_stock_for_in_job(job, user=None):
         job.stock_item = stock
         job.save(update_fields=('stock_item',))
 
-    qty = Decimal(job.quantity or 1)
+    qty = Decimal(job.sheet_count if (job.sheet_count and job.sheet_count > 0) else (job.quantity or 1))
     if qty <= 0:
         return
 

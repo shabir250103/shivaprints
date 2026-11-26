@@ -27,6 +27,7 @@ function initial(row?: ApiRecord): Values {
     description: String(row?.description || ''),
     quantity: String(row?.quantity || 1),
     delivery_date: String(row?.delivery_date || ''),
+    delivery_time: String(row?.delivery_time || ''),
     delivery_lp_office: Boolean(row?.delivery_lp_office),
     delivery_porter: Boolean(row?.delivery_porter),
     delivery_courier: Boolean(row?.delivery_courier),
@@ -152,6 +153,7 @@ export function OutJobForm({ row, pending, error, onClose, onSave, dialog = fals
       </Section>
       <Section title="Delivery">
         <Box sx={{ gridColumn: '1 / -1' }}>{checkbox('delivery_lp_office', 'LP Office')}{checkbox('delivery_porter', 'Porter')}{checkbox('delivery_courier', 'Courier')}</Box>
+        {field('delivery_time', 'Delivery Time', false, { type: 'time', slotProps: { inputLabel: { shrink: true } } })}
         <Typography color="text.secondary" fontSize={12} sx={{ gridColumn: '1 / -1' }}>Leave all unchecked for customer pickup.</Typography>
       </Section>
       <Section title="Remarks">{field('remarks', 'Remarks', false, { multiline: true, minRows: 2, sx: { gridColumn: '1 / -1' } })}</Section>

@@ -1599,52 +1599,34 @@ class DayBookViewSet(viewsets.ViewSet):
 
         method_filter = (request.query_params.get('method') or '').strip().lower()
 
-        def normalize_method(method, account):
-            m = (method or '').lower()
-            if any(k in m for k in ('gpay', 'upi', 'bank', 'online', 'neft', 'imps', 'phonepe', 'card')):
-                return 'GPay'
-            if any(k in m for k in ('cash', 'petty', 'drawer', 'hand')):
-                return 'Cash'
-            if account and getattr(account, 'account_type', None) == CashAccount.AccountType.NET_BANK:
-                return 'GPay'
-            return 'Cash'
+        def classify_account(fe):
+            acc_type = getattr(fe.account, 'account_type', None)
+            m = (fe.payment_method or '').lower()
+            if acc_type == CashAccount.AccountType.FIRST_PAYMENT or 'first' in m or 'god' in m:
+                return 'first_payment', 'First Payment'
+            if acc_type == CashAccount.AccountType.PETTY or 'petty' in m or 'cash' in m:
+                return 'petty', (fe.payment_method or 'Cash')
+            if acc_type == CashAccount.AccountType.NET_BANK or 'gpay' in m or 'bank' in m or 'upi' in m:
+                return 'gpay', 'GPay'
+            return 'petty', (fe.payment_method or 'Cash')
 
         incomes = []
         expenses = []
 
-        # 1. Customer Payments (Income)
-        cp_qs = CustomerPayment.objects.filter(payment_date=target_date).select_related(
-            'in_job', 'out_job', 'cash_account', 'recorded_by'
-        ).order_by('created_at', 'id')
-        for cp in cp_qs:
-            job = cp.job
-            particulars = (job.customer_name if job and job.customer_name else '') or (job.job_number if job else 'Payment Receipt')
-            method = normalize_method(cp.method, cp.cash_account)
-            if method_filter and method_filter != 'all' and method.lower() != method_filter:
-                continue
-            incomes.append({
-                'id': f"cp-{cp.pk}",
-                'raw_id': cp.pk,
-                'source_type': 'customer_payment',
-                'date': target_date.strftime('%d.%m.%Y'),
-                'iso_date': str(target_date),
-                'particulars': particulars,
-                'payment_method': method,
-                'amount': float(cp.amount),
-                'account_name': cp.cash_account.name if cp.cash_account else 'Direct Advance',
-                'reference_no': cp.reference_no or '',
-                'recorded_by': cp.recorded_by.username if cp.recorded_by else '',
-                'can_delete': False,
-            })
-
-        # 2. Finance Entries - Credits (Manual Income)
+        # Only manual Finance Entries for the selected target_date (purely manual, resets to 0 if no entries on new day)
         fe_in_qs = FinanceEntry.objects.filter(entry_date=target_date, entry_type='credit').select_related(
             'account', 'created_by'
         ).order_by('created_at', 'id')
         for fe in fe_in_qs:
-            method = fe.payment_method or normalize_method('', fe.account)
-            if method_filter and method_filter != 'all' and method.lower() != method_filter:
-                continue
+            acc_key, acc_label = classify_account(fe)
+            if method_filter and method_filter != 'all':
+                if method_filter in ('cash', 'petty') and acc_key != 'petty':
+                    continue
+                elif method_filter in ('first_payment', 'first') and acc_key != 'first_payment':
+                    continue
+                elif method_filter == 'gpay' and acc_key != 'gpay':
+                    continue
+
             incomes.append({
                 'id': f"fe-{fe.pk}",
                 'raw_id': fe.pk,
@@ -1652,47 +1634,30 @@ class DayBookViewSet(viewsets.ViewSet):
                 'date': target_date.strftime('%d.%m.%Y'),
                 'iso_date': str(target_date),
                 'particulars': fe.description or fe.category or 'Income',
-                'payment_method': method,
+                'payment_method': acc_label,
+                'account_type': acc_key,
                 'amount': float(fe.amount),
+                'petty_cash_amount': float(fe.amount) if acc_key == 'petty' else None,
+                'first_payment_amount': float(fe.amount) if acc_key == 'first_payment' else None,
                 'account_name': fe.account.name if fe.account else '',
                 'reference_no': fe.reference_no or '',
                 'recorded_by': fe.created_by.username if fe.created_by else '',
                 'can_delete': True,
             })
 
-        # 3. Vendor Payments (Expenses)
-        vp_qs = VendorPayment.objects.filter(payment_date=target_date).select_related(
-            'out_job__supplier', 'cash_account', 'recorded_by'
-        ).order_by('created_at', 'id')
-        for vp in vp_qs:
-            job = vp.out_job
-            particulars = (job.supplier.name if job and job.supplier else (job.vendor if job else '')) or (job.job_number if job else 'Vendor Payment')
-            method = normalize_method(vp.method, vp.cash_account)
-            if method_filter and method_filter != 'all' and method.lower() != method_filter:
-                continue
-            expenses.append({
-                'id': f"vp-{vp.pk}",
-                'raw_id': vp.pk,
-                'source_type': 'vendor_payment',
-                'date': target_date.strftime('%d.%m.%Y'),
-                'iso_date': str(target_date),
-                'particulars': particulars,
-                'payment_method': method,
-                'amount': float(vp.amount),
-                'account_name': vp.cash_account.name if vp.cash_account else 'Direct Settlement',
-                'reference_no': vp.reference_no or '',
-                'recorded_by': vp.recorded_by.username if vp.recorded_by else '',
-                'can_delete': False,
-            })
-
-        # 4. Finance Entries - Debits / Expenses (Manual Expenses)
         fe_ex_qs = FinanceEntry.objects.filter(entry_date=target_date, entry_type__in=('expense', 'debit')).select_related(
             'account', 'supplier', 'created_by'
         ).order_by('created_at', 'id')
         for fe in fe_ex_qs:
-            method = fe.payment_method or normalize_method('', fe.account)
-            if method_filter and method_filter != 'all' and method.lower() != method_filter:
-                continue
+            acc_key, acc_label = classify_account(fe)
+            if method_filter and method_filter != 'all':
+                if method_filter in ('cash', 'petty') and acc_key != 'petty':
+                    continue
+                elif method_filter in ('first_payment', 'first') and acc_key != 'first_payment':
+                    continue
+                elif method_filter == 'gpay' and acc_key != 'gpay':
+                    continue
+
             particulars = fe.description or (fe.supplier.name if fe.supplier else '') or fe.category or 'Expense'
             expenses.append({
                 'id': f"fe-{fe.pk}",
@@ -1701,8 +1666,11 @@ class DayBookViewSet(viewsets.ViewSet):
                 'date': target_date.strftime('%d.%m.%Y'),
                 'iso_date': str(target_date),
                 'particulars': particulars,
-                'payment_method': method,
+                'payment_method': acc_label,
+                'account_type': acc_key,
                 'amount': float(fe.amount),
+                'petty_cash_amount': float(fe.amount) if acc_key == 'petty' else None,
+                'first_payment_amount': float(fe.amount) if acc_key == 'first_payment' else None,
                 'account_name': fe.account.name if fe.account else '',
                 'reference_no': fe.reference_no or '',
                 'recorded_by': fe.created_by.username if fe.created_by else '',
@@ -1718,10 +1686,13 @@ class DayBookViewSet(viewsets.ViewSet):
         total_expenses = sum(item['amount'] for item in expenses)
         net_earned = total_income - total_expenses
 
-        cash_income = sum(item['amount'] for item in incomes if item['payment_method'] == 'Cash')
-        gpay_income = sum(item['amount'] for item in incomes if item['payment_method'] == 'GPay')
-        cash_expense = sum(item['amount'] for item in expenses if item['payment_method'] == 'Cash')
-        gpay_expense = sum(item['amount'] for item in expenses if item['payment_method'] == 'GPay')
+        petty_cash_income = sum(item['amount'] for item in incomes if item['account_type'] == 'petty')
+        first_payment_income = sum(item['amount'] for item in incomes if item['account_type'] == 'first_payment')
+        gpay_income = sum(item['amount'] for item in incomes if item['account_type'] == 'gpay')
+
+        petty_cash_expense = sum(item['amount'] for item in expenses if item['account_type'] == 'petty')
+        first_payment_expense = sum(item['amount'] for item in expenses if item['account_type'] == 'first_payment')
+        gpay_expense = sum(item['amount'] for item in expenses if item['account_type'] == 'gpay')
 
         return Response({
             'date': target_date.isoformat(),
@@ -1732,11 +1703,17 @@ class DayBookViewSet(viewsets.ViewSet):
             'total_expenses': round(total_expenses, 2),
             'net_earned': round(net_earned, 2),
             'summary': {
-                'cash_income': round(cash_income, 2),
+                'petty_cash_income': round(petty_cash_income, 2),
+                'first_payment_income': round(first_payment_income, 2),
                 'gpay_income': round(gpay_income, 2),
-                'cash_expense': round(cash_expense, 2),
+                'cash_income': round(petty_cash_income, 2),
+                'petty_cash_expense': round(petty_cash_expense, 2),
+                'first_payment_expense': round(first_payment_expense, 2),
                 'gpay_expense': round(gpay_expense, 2),
-                'net_cash': round(cash_income - cash_expense, 2),
+                'cash_expense': round(petty_cash_expense, 2),
+                'net_petty_cash': round(petty_cash_income - petty_cash_expense, 2),
+                'net_first_payment': round(first_payment_income - first_payment_expense, 2),
+                'net_cash': round(petty_cash_income - petty_cash_expense, 2),
                 'net_gpay': round(gpay_income - gpay_expense, 2),
             }
         })
@@ -1764,14 +1741,21 @@ class DayBookViewSet(viewsets.ViewSet):
             return Response({'amount': 'Amount must be a positive number.'}, status=status.HTTP_400_BAD_REQUEST)
 
         raw_method = (data.get('payment_method') or 'Cash').strip().lower()
-        if 'gpay' in raw_method or 'upi' in raw_method or 'bank' in raw_method:
+        if 'first' in raw_method or 'god' in raw_method:
+            payment_method = 'First Payment'
+            account = CashAccount.objects.filter(is_active=True, account_type=CashAccount.AccountType.FIRST_PAYMENT).first()
+        elif 'gpay' in raw_method or 'upi' in raw_method or 'bank' in raw_method:
             payment_method = 'GPay'
-        elif 'cash' in raw_method or 'petty' in raw_method:
-            payment_method = 'Cash'
+            account = CashAccount.objects.filter(is_active=True, account_type=CashAccount.AccountType.NET_BANK).first()
+        elif 'petty' in raw_method:
+            payment_method = 'Petty Cash'
+            account = CashAccount.objects.filter(is_active=True, account_type=CashAccount.AccountType.PETTY).first()
         else:
-            return Response({'payment_method': 'Payment method must be either Cash or GPay.'}, status=status.HTTP_400_BAD_REQUEST)
+            payment_method = 'Cash'
+            account = CashAccount.objects.filter(is_active=True, account_type=CashAccount.AccountType.PETTY).first()
 
-        account = resolve_cash_account_for_method(payment_method)
+        if not account:
+            account = resolve_cash_account_for_method(payment_method)
         if not account:
             return Response({'payment_method': 'Could not resolve cash or bank account for this payment method.'}, status=status.HTTP_400_BAD_REQUEST)
 
