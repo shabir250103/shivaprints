@@ -69,6 +69,7 @@ export const resources: Record<string, ResourceConfig> = {
       { key: 'designer_display', label: 'Designer' }, { key: 'printing_operator_display', label: 'Printing Operator' },
       { key: 'wastage_count', label: 'Wastage' }, { key: 'wastage_operator_display', label: 'Wastage Done By' },
       { key: 'delivery_time', label: 'Delivery Time' },
+      { key: 'created_by_username', label: 'Created By' },
     ],
     fields: [
       { name: 'customer_name', label: 'Customer name', required: true }, { name: 'contact_number', label: 'Contact number' },

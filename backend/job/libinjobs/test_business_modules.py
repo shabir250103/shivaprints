@@ -703,6 +703,24 @@ class BusinessModuleTests(APITestCase):
         self.assertEqual(summary['gpay_income'], 0.00)
         self.assertEqual(summary['net_gpay'], 0.00)
 
+    def test_injob_includes_created_by_username(self):
+        job = InJob.objects.create(customer_name='User Test', job_type='Flyers', created_by=self.admin)
+        resp = self.client.get(reverse('libinjobs:injob-list'))
+        self.assertEqual(resp.status_code, 200)
+        row = next(item for item in resp.data if item['id'] == job.id)
+        self.assertEqual(row['created_by_username'], self.admin.username)
+
+    def test_stock_adjust_reason_optional(self):
+        stock = StockItem.objects.create(name='Art Paper', category=StockItem.Category.PAPER, current_stock=100, min_stock=10)
+        resp = self.client.post(
+            reverse('libinjobs:stockitem-adjust', args=[stock.id]),
+            {'movement_type': 'in', 'quantity': '25.00'},
+            format='json',
+        )
+        self.assertEqual(resp.status_code, 201)
+        self.assertEqual(resp.data['reason'], '')
+        self.assertEqual(Decimal(resp.data['balance_after']), Decimal('125.00'))
+
 
 
 

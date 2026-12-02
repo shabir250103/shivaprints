@@ -389,6 +389,7 @@ class InJobSerializer(serializers.ModelSerializer):
     profit = serializers.DecimalField(max_digits=14, decimal_places=2, read_only=True)
     assigned_staff_display = serializers.SerializerMethodField()
     created_by_display = serializers.SerializerMethodField()
+    created_by_username = serializers.SerializerMethodField()
     accepted_by_display = serializers.SerializerMethodField()
     delivery_status = serializers.SerializerMethodField()
     designer_display = serializers.SerializerMethodField()
@@ -415,6 +416,9 @@ class InJobSerializer(serializers.ModelSerializer):
 
     def get_created_by_display(self, job):
         return job.created_by.get_full_name() or job.created_by.username
+
+    def get_created_by_username(self, job):
+        return job.created_by.username if job.created_by_id else ''
 
     def get_accepted_by_display(self, job):
         return (job.accepted_by.get_full_name() or job.accepted_by.username) if job.accepted_by_id else ''
@@ -1170,7 +1174,7 @@ class StockMovementSerializer(serializers.ModelSerializer):
 class StockAdjustmentSerializer(serializers.Serializer):
     movement_type = serializers.ChoiceField(choices=StockMovement.MovementType.choices)
     quantity = serializers.DecimalField(max_digits=14, decimal_places=2, min_value=Decimal('0.01'))
-    reason = serializers.CharField(max_length=255)
+    reason = serializers.CharField(max_length=255, required=False, allow_blank=True, default='')
     in_job = serializers.PrimaryKeyRelatedField(queryset=InJob.objects.all(), required=False, allow_null=True)
     out_job = serializers.PrimaryKeyRelatedField(queryset=OutJob.objects.all(), required=False, allow_null=True)
 

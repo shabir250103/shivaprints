@@ -404,7 +404,7 @@ export function CrudPage({ resourceKey, embedded = false }: { resourceKey: strin
         { label: 'Set verified balance', value: 'adjustment' }, { label: 'Wastage', value: 'wastage' },
       ] },
       { name: 'quantity', label: 'Quantity', type: 'number' as const, required: true },
-      { name: 'reason', label: 'Reason', required: true }, { name: 'in_job', label: 'In job ID', type: 'number' as const },
+      { name: 'reason', label: 'Reason' }, { name: 'in_job', label: 'In job ID', type: 'number' as const },
       { name: 'out_job', label: 'Out job ID', type: 'number' as const },
     ] },
     'machine-status': { title: `Change status: ${String(workflow.row.name)}`, fields: [

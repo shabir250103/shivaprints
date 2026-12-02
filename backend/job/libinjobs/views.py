@@ -537,7 +537,7 @@ class InJobViewSet(JobClaimMixin, SearchableModelViewSet):
     offer_serializer_class = InJobOfferSerializer
     queryset = InJob.objects.select_related('pipeline_job', 'customer', 'stock_item', 'printer', 'designer', 'printing_operator', 'wastage_operator', 'machine', 'created_by', 'accepted_by', 'delivery', 'priority_option', 'side_option', 'payment_option').prefetch_related('assigned_users', 'assigned_departments', 'payments')
     serializer_class = InJobSerializer
-    search_fields = ('job_number', 'customer_name', 'contact_number', 'job_type', 'file_name', 'invoice_no', 'designer__username', 'machine__name')
+    search_fields = ('job_number', 'customer_name', 'contact_number', 'job_type', 'file_name', 'invoice_no', 'designer__username', 'machine__name', 'created_by__username')
 
     @action(detail=False, methods=('get',), url_path='create-options')
     def create_options(self, request):

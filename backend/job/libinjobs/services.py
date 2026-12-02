@@ -385,7 +385,7 @@ def adjust_stock(stock_item, movement_type, quantity, reason, user, **job_links)
         movement_type=movement_type,
         quantity=quantity,
         balance_after=new_balance,
-        reason=reason,
+        reason=(reason or '').strip(),
         created_by=user,
         **job_links,
     )

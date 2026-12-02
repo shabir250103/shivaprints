@@ -637,7 +637,7 @@ class StockMovement(TimeStampedModel):
     movement_type = models.CharField(max_length=20, choices=MovementType.choices, db_index=True)
     quantity = models.DecimalField(max_digits=14, decimal_places=2)
     balance_after = models.DecimalField(max_digits=14, decimal_places=2)
-    reason = models.CharField(max_length=255)
+    reason = models.CharField(max_length=255, blank=True, default='')
     in_job = models.ForeignKey(InJob, on_delete=models.SET_NULL, related_name='stock_movements', null=True, blank=True)
     out_job = models.ForeignKey(OutJob, on_delete=models.SET_NULL, related_name='stock_movements', null=True, blank=True)
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='stock_movements')
