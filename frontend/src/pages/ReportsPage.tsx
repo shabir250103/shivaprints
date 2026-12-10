@@ -347,8 +347,12 @@ export function ReportsPage() {
     return filteredRows.slice(page * rowsPerPage, page * rowsPerPage + rowsPerPage)
   }, [filteredRows, page, rowsPerPage])
 
-  // Trigger Excel Export for active tab
+  // Trigger Excel Export for active tab (or full workbook on overview)
   const handleExportActiveExcel = () => {
+    if (activeTab === 'overview') {
+      handleExportFullWorkbook()
+      return
+    }
     if (!tabConfig) return
     exportReportToExcel({
       title: tabConfig.title,
@@ -360,8 +364,37 @@ export function ReportsPage() {
     })
   }
 
-  // Trigger PDF Export for active tab
+  // Trigger PDF Export for active tab (or executive summary on overview)
   const handleExportActivePdf = () => {
+    if (activeTab === 'overview') {
+      if (!data) return
+      const overviewRows = [
+        { metric: 'Total In-Jobs', value: data.in_jobs?.length ?? 0 },
+        { metric: 'Total Out-Jobs', value: data.out_jobs?.length ?? 0 },
+        { metric: 'Total Impressions (Clicks)', value: (kpis.total_clicks || 0).toLocaleString() },
+        ...(canShowPayments ? [
+          { metric: 'Customer Collections', value: fmtMoney(kpis.total_collections || 0) },
+          { metric: 'Vendor Payouts', value: fmtMoney(kpis.total_vendor_payouts || 0) },
+          ...(data.cash_accounts || []).map((acc: { name: string; balance: number }) => ({
+            metric: `Account: ${acc.name}`,
+            value: fmtMoney(acc.balance),
+          })),
+        ] : []),
+      ]
+      exportReportToPdf({
+        title: 'Executive Overview Report',
+        subtitle: 'Production, collections, and cash account balances summary.',
+        periodText,
+        columns: [
+          { header: 'Metric', key: 'metric' },
+          { header: 'Value', key: 'value', align: 'right' },
+        ],
+        rows: overviewRows,
+        filenamePrefix: 'Executive_Overview_Report',
+        orientation: 'portrait',
+      })
+      return
+    }
     if (!tabConfig) return
     exportReportToPdf({
       title: tabConfig.title,
@@ -606,40 +639,38 @@ export function ReportsPage() {
 
           {/* Quick Action Export Buttons */}
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25, flexWrap: 'wrap' }}>
-            {activeTab !== 'overview' && (
-              <>
-                <Button
-                  variant="outlined"
-                  size="small"
-                  startIcon={<TableChartRounded />}
-                  onClick={handleExportActiveExcel}
-                  sx={{
-                    textTransform: 'none',
-                    fontWeight: 700,
-                    borderColor: '#10b981',
-                    color: '#059669',
-                    '&:hover': { bgcolor: '#ecfdf5', borderColor: '#059669' },
-                  }}
-                >
-                  Download Excel (.xlsx)
-                </Button>
-                <Button
-                  variant="outlined"
-                  size="small"
-                  startIcon={<PictureAsPdfRounded />}
-                  onClick={handleExportActivePdf}
-                  sx={{
-                    textTransform: 'none',
-                    fontWeight: 700,
-                    borderColor: '#ef4444',
-                    color: '#dc2626',
-                    '&:hover': { bgcolor: '#fef2f2', borderColor: '#dc2626' },
-                  }}
-                >
-                  Download PDF
-                </Button>
-              </>
-            )}
+            <Button
+              variant="outlined"
+              size="small"
+              startIcon={<TableChartRounded />}
+              onClick={handleExportActiveExcel}
+              disabled={!data}
+              sx={{
+                textTransform: 'none',
+                fontWeight: 700,
+                borderColor: '#10b981',
+                color: '#059669',
+                '&:hover': { bgcolor: '#ecfdf5', borderColor: '#059669' },
+              }}
+            >
+              Download Excel (.xlsx)
+            </Button>
+            <Button
+              variant="outlined"
+              size="small"
+              startIcon={<PictureAsPdfRounded />}
+              onClick={handleExportActivePdf}
+              disabled={!data}
+              sx={{
+                textTransform: 'none',
+                fontWeight: 700,
+                borderColor: '#ef4444',
+                color: '#dc2626',
+                '&:hover': { bgcolor: '#fef2f2', borderColor: '#dc2626' },
+              }}
+            >
+              Download PDF
+            </Button>
 
             <Button
               variant="contained"
@@ -946,17 +977,6 @@ export function ReportsPage() {
                   sx={{ textTransform: 'none', fontWeight: 700, borderColor: '#10b981', color: '#059669', bgcolor: '#fff' }}
                 >
                   Download All 8 Worksheets (.xlsx)
-                </Button>
-                <Button
-                  fullWidth
-                  variant="outlined"
-                  startIcon={<PictureAsPdfRounded />}
-                  onClick={() => {
-                    setActiveTab('in_jobs')
-                  }}
-                  sx={{ textTransform: 'none', fontWeight: 700, borderColor: '#ef4444', color: '#dc2626', bgcolor: '#fff' }}
-                >
-                  Download Category Reports (PDF)
                 </Button>
               </Box>
             </Card>
