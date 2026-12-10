@@ -5,7 +5,7 @@ from django.contrib.auth import get_user_model
 from django.urls import reverse
 from rest_framework.test import APITestCase
 
-from .models import CashAccount, CashTransaction, FinanceEntry, FollowUp, InJob, OutJob, PipelineJob, Quotation, Role, StockItem, StockMovement, Supplier, UserProfile, VendorPayment, WastageRecord
+from .models import CashAccount, CashTransaction, Delivery, FinanceEntry, FollowUp, InJob, OutJob, PipelineJob, Quotation, Role, StockItem, StockMovement, Supplier, UserProfile, VendorPayment, WastageRecord
 
 
 class BusinessModuleTests(APITestCase):
@@ -720,6 +720,121 @@ class BusinessModuleTests(APITestCase):
         self.assertEqual(resp.status_code, 201)
         self.assertEqual(resp.data['reason'], '')
         self.assertEqual(Decimal(resp.data['balance_after']), Decimal('125.00'))
+
+    def test_pipeline_job_delete_removes_from_db(self):
+        pipeline_job = PipelineJob.objects.create(
+            client_name='Delete Me',
+            job_type='Brochure',
+            quantity=100,
+            created_by=self.admin,
+        )
+        resp = self.client.delete(reverse('libinjobs:pipelinejob-detail', args=[pipeline_job.id]))
+        self.assertEqual(resp.status_code, 204)
+        self.assertFalse(PipelineJob.objects.filter(id=pipeline_job.id).exists())
+
+    def test_in_job_with_zero_payment_does_not_move_to_delivery(self):
+        job = InJob.objects.create(
+            customer_name='Zero Pay',
+            job_type='Cards',
+            total_amount=Decimal('0.00'),
+            advance=Decimal('0.00'),
+            created_by=self.admin,
+        )
+        self.client.post(reverse('libinjobs:injob-accept', args=(job.pk,)))
+        self.client.post(reverse('libinjobs:injob-start', args=(job.pk,)))
+        self.client.patch(reverse('libinjobs:injob-detail', args=(job.pk,)), {'printing_status': 'completed'}, format='json')
+        finished = self.client.patch(reverse('libinjobs:injob-detail', args=(job.pk,)), {'finishing_status': 'completed'}, format='json')
+        self.assertEqual(finished.status_code, 200)
+        self.assertIsNone(finished.data['delivery_status'])
+        self.assertFalse(Delivery.objects.filter(in_job=job).exists())
+
+    def test_in_job_with_nonzero_full_payment_moves_to_delivery(self):
+        job = InJob.objects.create(
+            customer_name='Paid Customer',
+            job_type='Cards',
+            total_amount=Decimal('250.00'),
+            advance=Decimal('250.00'),
+            created_by=self.admin,
+        )
+        self.client.post(reverse('libinjobs:injob-accept', args=(job.pk,)))
+        self.client.post(reverse('libinjobs:injob-start', args=(job.pk,)))
+        self.client.patch(reverse('libinjobs:injob-detail', args=(job.pk,)), {'printing_status': 'completed'}, format='json')
+        finished = self.client.patch(reverse('libinjobs:injob-detail', args=(job.pk,)), {'finishing_status': 'completed'}, format='json')
+        self.assertEqual(finished.status_code, 200)
+        self.assertEqual(finished.data['delivery_status'], Delivery.Status.READY)
+        self.assertTrue(Delivery.objects.filter(in_job=job, status=Delivery.Status.READY).exists())
+
+    def test_release_completed_in_jobs_to_delivery_sends_all_eligible(self):
+        # 2 eligible completed paid jobs, 1 completed zero-payment job, 1 incomplete paid job
+        j1 = InJob.objects.create(
+            customer_name='Eligible 1', job_type='Flyers',
+            printing_status=InJob.ProductionStatus.COMPLETED, finishing_status=InJob.ProductionStatus.COMPLETED,
+            total_amount=Decimal('200.00'), advance=Decimal('200.00'), created_by=self.admin,
+        )
+        j2 = InJob.objects.create(
+            customer_name='Eligible 2', job_type='Cards',
+            printing_status=InJob.ProductionStatus.COMPLETED, finishing_status=InJob.ProductionStatus.COMPLETED,
+            total_amount=Decimal('300.00'), advance=Decimal('300.00'), created_by=self.admin,
+        )
+        j3_unpaid = InJob.objects.create(
+            customer_name='Zero Pay', job_type='Posters',
+            printing_status=InJob.ProductionStatus.COMPLETED, finishing_status=InJob.ProductionStatus.COMPLETED,
+            total_amount=Decimal('0.00'), advance=Decimal('0.00'), created_by=self.admin,
+        )
+        j4_incomplete = InJob.objects.create(
+            customer_name='Incomplete', job_type='Banners',
+            printing_status=InJob.ProductionStatus.COMPLETED, finishing_status=InJob.ProductionStatus.PENDING,
+            total_amount=Decimal('400.00'), advance=Decimal('400.00'), created_by=self.admin,
+        )
+        resp = self.client.post(reverse('libinjobs:injob-release-completed-to-delivery'))
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.data['released_count'], 2)
+        self.assertEqual(resp.data['skipped_count'], 1)
+        self.assertTrue(Delivery.objects.filter(in_job=j1, status=Delivery.Status.READY).exists())
+        self.assertTrue(Delivery.objects.filter(in_job=j2, status=Delivery.Status.READY).exists())
+        self.assertFalse(Delivery.objects.filter(in_job=j3_unpaid).exists())
+        self.assertFalse(Delivery.objects.filter(in_job=j4_incomplete).exists())
+
+    def test_manual_invoice_creation_and_preview_data(self):
+        resp = self.client.post(reverse('libinjobs:invoice-list'), {
+            'customer_name_snapshot': 'Walk-in Client',
+            'customer_contact_snapshot': '9876543210',
+            'customer_address_snapshot': '123 Main St',
+            'subtotal': '1000.00',
+            'discount': '100.00',
+            'gst_percent': '18.00',
+            'payment_status': 'paid',
+            'notes': 'Custom Flyer Print',
+        }, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+        self.assertTrue(resp.data['invoice_no'].startswith('INV-'))
+        self.assertEqual(resp.data['job_type'], 'manual')
+        self.assertEqual(Decimal(resp.data['grand_total']), Decimal('1062.00'))
+
+        preview = self.client.get(reverse('libinjobs:invoice-preview-data', args=[resp.data['id']]))
+        self.assertEqual(preview.status_code, 200)
+        self.assertEqual(len(preview.data['line_items']), 1)
+        self.assertEqual(preview.data['line_items'][0]['description'], 'Custom Flyer Print')
+
+    def test_record_payment_reference_no_optional_and_allows_null(self):
+        job = InJob.objects.create(
+            customer_name='Ref Optional',
+            job_type='Cards',
+            total_amount=Decimal('500.00'),
+            advance=Decimal('0.00'),
+            created_by=self.admin,
+        )
+        resp = self.client.post(reverse('libinjobs:customerpayment-list'), {
+            'job_type': 'in',
+            'job_id': job.id,
+            'amount': '100.00',
+            'payment_date': '2026-12-10',
+            'method': 'Cash',
+            'reference_no': None,
+            'cash_account': self.account.id,
+        }, format='json')
+        self.assertEqual(resp.status_code, 201, resp.data)
+        self.assertEqual(resp.data['reference_no'], '')
 
 
 

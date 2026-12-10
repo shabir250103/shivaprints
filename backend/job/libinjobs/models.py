@@ -618,6 +618,8 @@ class Delivery(TimeStampedModel):
             )
             if not complete:
                 raise ValidationError({'status': 'Production must be complete before releasing a delivery.'})
+            if self.in_job_id and job.total_amount <= 0:
+                raise ValidationError({'status': 'Customer payment must be greater than zero before releasing a delivery.'})
             if job.total_amount > 0 and job.advance < job.total_amount:
                 raise ValidationError({'status': 'Full customer payment is required before releasing a delivery.'})
 
@@ -775,8 +777,8 @@ class Invoice(TimeStampedModel):
         ordering = ('-invoice_date', '-id')
         constraints = [
             models.CheckConstraint(
-                condition=(Q(in_job__isnull=False, out_job__isnull=True) | Q(in_job__isnull=True, out_job__isnull=False)),
-                name='invoice_has_exactly_one_job',
+                condition=~Q(in_job__isnull=False, out_job__isnull=False),
+                name='invoice_at_most_one_job',
             ),
             models.CheckConstraint(condition=Q(subtotal__gte=0), name='invoice_subtotal_nonnegative'),
             models.CheckConstraint(condition=Q(gst_percent__gte=0), name='invoice_gst_nonnegative'),
@@ -871,8 +873,8 @@ class Invoice(TimeStampedModel):
 
     def clean(self):
         super().clean()
-        if sum(value is not None for value in (self.in_job_id, self.out_job_id)) != 1:
-            raise ValidationError('An invoice must belong to exactly one in or out job.')
+        if self.in_job_id and self.out_job_id:
+            raise ValidationError('An invoice cannot belong to both an in job and an out job.')
 
     def __str__(self):
         return self.invoice_no

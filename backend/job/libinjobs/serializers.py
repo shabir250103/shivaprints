@@ -1154,7 +1154,11 @@ class DeliverySerializer(serializers.ModelSerializer):
                 and job.finishing_status == InJob.ProductionStatus.COMPLETED
                 if isinstance(job, InJob) else job.status == OutJob.Status.COMPLETED
             )
-            paid = job.total_amount == 0 or job.advance >= job.total_amount
+            paid = (
+                (job.total_amount > 0 and job.advance >= job.total_amount)
+                if isinstance(job, InJob)
+                else (job.total_amount == 0 or job.advance >= job.total_amount)
+            )
             if not complete:
                 raise serializers.ValidationError({'status': 'Production must be complete before releasing a delivery.'})
             if not paid:
@@ -1316,15 +1320,22 @@ class InvoiceSerializer(serializers.ModelSerializer):
             'sgst_amount', 'taxable_amount', 'grand_total', 'is_igst_applicable', 'amount_in_words',
             'branch',
         )
+        extra_kwargs = {
+            'invoice_no': {'required': False, 'allow_blank': True},
+        }
 
     def get_amount_in_words(self, obj):
         return obj.amount_in_words
 
     def get_job_number(self, obj):
-        return obj.job.job_number if obj.job else ''
+        return obj.job.job_number if obj.job else (obj.order_reference or 'Manual')
 
     def get_job_type(self, obj):
-        return 'in' if obj.in_job_id else 'out'
+        if obj.in_job_id:
+            return 'in'
+        if obj.out_job_id:
+            return 'out'
+        return 'manual'
 
     def get_customer_name(self, obj):
         return obj.customer_name_snapshot or (obj.job.customer_name if obj.job else '')
@@ -1333,13 +1344,17 @@ class InvoiceSerializer(serializers.ModelSerializer):
         job = obj.job
         if job and hasattr(job, 'delivery') and job.delivery:
             return job.delivery.status
-        return 'delivered'
+        return 'delivered' if job else 'manual'
 
     def validate(self, attrs):
         in_job = attrs.get('in_job', getattr(self.instance, 'in_job', None))
         out_job = attrs.get('out_job', getattr(self.instance, 'out_job', None))
-        if sum(value is not None for value in (in_job, out_job)) != 1:
-            raise serializers.ValidationError('Select exactly one in or out job.')
+        if in_job is not None and out_job is not None:
+            raise serializers.ValidationError('An invoice cannot belong to both an in job and an out job.')
+        if not in_job and not out_job:
+            customer_name = (attrs.get('customer_name_snapshot', getattr(self.instance, 'customer_name_snapshot', '')) or '').strip()
+            if not customer_name:
+                raise serializers.ValidationError({'customer_name_snapshot': 'Customer name is required for manual invoices.'})
         gst_percent = attrs.get('gst_percent', getattr(self.instance, 'gst_percent', 0))
         if not (0 <= float(gst_percent) <= 100):
             raise serializers.ValidationError({'gst_percent': 'GST percent must be between 0 and 100.'})
@@ -1447,9 +1462,12 @@ class CustomerPaymentCreateSerializer(serializers.Serializer):
     amount = serializers.DecimalField(max_digits=14, decimal_places=2, min_value=Decimal('0.01'))
     payment_type = serializers.ChoiceField(choices=CustomerPayment.PaymentType.choices, default=CustomerPayment.PaymentType.PAYMENT)
     payment_date = serializers.DateField()
-    method = serializers.CharField(max_length=100, required=False, allow_blank=True)
-    reference_no = serializers.CharField(max_length=150, required=False, allow_blank=True)
+    method = serializers.CharField(max_length=100, required=False, allow_blank=True, allow_null=True)
+    reference_no = serializers.CharField(max_length=150, required=False, allow_blank=True, allow_null=True, default='')
     cash_account = serializers.PrimaryKeyRelatedField(queryset=CashAccount.objects.filter(is_active=True), required=False, allow_null=True)
+
+    def validate_reference_no(self, value):
+        return (value or '').strip()
 
 
 class VendorPaymentSerializer(serializers.ModelSerializer):
@@ -1479,9 +1497,12 @@ class VendorPaymentCreateSerializer(serializers.Serializer):
     out_job = serializers.PrimaryKeyRelatedField(queryset=OutJob.objects.all())
     amount = serializers.DecimalField(max_digits=14, decimal_places=2, min_value=Decimal('0.01'))
     payment_date = serializers.DateField()
-    method = serializers.CharField(max_length=100, required=False, allow_blank=True)
-    reference_no = serializers.CharField(max_length=150, required=False, allow_blank=True)
+    method = serializers.CharField(max_length=100, required=False, allow_blank=True, allow_null=True)
+    reference_no = serializers.CharField(max_length=150, required=False, allow_blank=True, allow_null=True, default='')
     cash_account = serializers.PrimaryKeyRelatedField(queryset=CashAccount.objects.filter(is_active=True), required=False, allow_null=True)
+
+    def validate_reference_no(self, value):
+        return (value or '').strip()
 
 
 class CashTransactionSerializer(serializers.ModelSerializer):

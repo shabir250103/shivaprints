@@ -1157,7 +1157,11 @@ class ProductionDeliveryWorkflowTests(APITestCase):
 
     def test_in_job_moves_to_delivery_only_after_printing_and_finishing_complete(self):
         pipeline = self.make_pipeline()
-        converted = self.client.post(reverse('libinjobs:pipelinejob-convert-to-in-job', args=(pipeline.pk,)))
+        converted = self.client.post(
+            reverse('libinjobs:pipelinejob-convert-to-in-job', args=(pipeline.pk,)),
+            {'total_amount': '100.00', 'advance': '100.00'},
+            format='json',
+        )
         self.assertEqual(converted.status_code, status.HTTP_201_CREATED)
         job = InJob.objects.get(pipeline_job=pipeline)
         detail = reverse('libinjobs:injob-detail', args=(job.pk,))

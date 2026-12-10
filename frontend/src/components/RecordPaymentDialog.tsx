@@ -104,7 +104,7 @@ export function RecordPaymentDialog({ job, kind, initialTarget = 'customer', onC
           payment_type: paymentType,
           payment_date: paymentDate,
           method,
-          reference_no: referenceNo || null,
+          reference_no: referenceNo.trim(),
           cash_account: effectiveAccount ? Number(effectiveAccount) : null,
         })
       } else {
@@ -120,7 +120,7 @@ export function RecordPaymentDialog({ job, kind, initialTarget = 'customer', onC
           amount: numAmount,
           payment_date: paymentDate,
           method,
-          reference_no: referenceNo || null,
+          reference_no: referenceNo.trim(),
           cash_account: effectiveAccount ? Number(effectiveAccount) : null,
         })
       }

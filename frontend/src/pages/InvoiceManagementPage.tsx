@@ -1,9 +1,9 @@
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  Alert, Badge, Box, Button, Chip, CircularProgress, Dialog, DialogContent, DialogTitle,
+  Alert, Badge, Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle,
   Divider, IconButton, InputAdornment, MenuItem, Pagination, Paper,
-  Table, TableBody, TableCell, TableHead, TableRow, TextField, Tooltip, Typography,
+  Tab, Table, TableBody, TableCell, TableHead, TableRow, Tabs, TextField, Tooltip, Typography,
 } from '@mui/material'
 import SearchRounded from '@mui/icons-material/SearchRounded'
 import ReceiptLongRounded from '@mui/icons-material/ReceiptLongRounded'
@@ -396,6 +396,7 @@ type PendingOrder = {
 
 function GenerateInvoiceDialog({ onClose, onGenerated }: { onClose: () => void; onGenerated: (id: number) => void }) {
   const queryClient = useQueryClient()
+  const [tab, setTab] = useState<'manual' | 'orders'>('manual')
   const { data: orders = [], isLoading, error } = useQuery({
     queryKey: ['pending-orders'],
     queryFn: async () => (await api.get<PendingOrder[]>('/invoices/pending-orders/')).data,
@@ -403,6 +404,28 @@ function GenerateInvoiceDialog({ onClose, onGenerated }: { onClose: () => void; 
 
   const [generatingId, setGeneratingId] = useState<number | null>(null)
   const [genError, setGenError] = useState('')
+  const [creatingManual, setCreatingManual] = useState(false)
+
+  const today = new Date().toISOString().slice(0, 10)
+  const [customerName, setCustomerName] = useState('')
+  const [customerContact, setCustomerContact] = useState('')
+  const [customerGstin, setCustomerGstin] = useState('')
+  const [customerAddress, setCustomerAddress] = useState('')
+  const [invoiceDate, setInvoiceDate] = useState(today)
+  const [invoiceNo, setInvoiceNo] = useState('')
+  const [orderReference, setOrderReference] = useState('')
+  const [subtotal, setSubtotal] = useState('')
+  const [discount, setDiscount] = useState('0')
+  const [gstPercent, setGstPercent] = useState('18')
+  const [paymentStatus, setPaymentStatus] = useState<'paid' | 'partial' | 'unpaid'>('paid')
+  const [notes, setNotes] = useState('')
+
+  const subtotalNum = Math.max(0, Number(subtotal) || 0)
+  const discountNum = Math.max(0, Number(discount) || 0)
+  const gstNum = Math.max(0, Number(gstPercent) || 0)
+  const taxableNum = Math.max(0, subtotalNum - discountNum)
+  const gstAmountNum = Number(((taxableNum * gstNum) / 100).toFixed(2))
+  const grandTotalNum = Number((taxableNum + gstAmountNum).toFixed(2))
 
   const handleGenerate = async (order: PendingOrder) => {
     setGeneratingId(order.id)
@@ -420,59 +443,221 @@ function GenerateInvoiceDialog({ onClose, onGenerated }: { onClose: () => void; 
     }
   }
 
+  const handleCreateManual = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!customerName.trim()) {
+      setGenError('Customer name is required.')
+      return
+    }
+    if (subtotal === '' || Number(subtotal) < 0) {
+      setGenError('Enter a valid subtotal amount.')
+      return
+    }
+    if (discountNum > subtotalNum) {
+      setGenError('Discount cannot exceed subtotal.')
+      return
+    }
+    setCreatingManual(true)
+    setGenError('')
+    try {
+      const res = await api.post<{ id: number }>('/invoices/', {
+        customer_name_snapshot: customerName.trim(),
+        customer_contact_snapshot: customerContact.trim(),
+        customer_gstin_snapshot: customerGstin.trim().toUpperCase(),
+        customer_address_snapshot: customerAddress.trim(),
+        invoice_date: invoiceDate || today,
+        ...(invoiceNo.trim() ? { invoice_no: invoiceNo.trim() } : {}),
+        order_reference: orderReference.trim(),
+        subtotal: subtotalNum.toFixed(2),
+        discount: discountNum.toFixed(2),
+        gst_percent: gstNum.toFixed(2),
+        payment_status: paymentStatus,
+        notes: notes.trim(),
+      })
+      await queryClient.invalidateQueries({ queryKey: ['invoices'] })
+      onGenerated(res.data.id)
+    } catch (err) {
+      setGenError(apiError(err))
+    } finally {
+      setCreatingManual(false)
+    }
+  }
+
   return (
     <Dialog open onClose={onClose} maxWidth="md" fullWidth>
-      <DialogTitle sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-        <Typography variant="h6" fontWeight={700}>Generate Invoice for Order</Typography>
+      <DialogTitle sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', pb: 1 }}>
+        <Typography variant="h6" fontWeight={700}>Generate Invoice</Typography>
         <IconButton size="small" onClick={onClose}><CloseRounded /></IconButton>
       </DialogTitle>
+      <Box sx={{ borderBottom: 1, borderColor: 'divider', px: 3 }}>
+        <Tabs value={tab} onChange={(_, v) => { setGenError(''); setTab(v) }}>
+          <Tab value="manual" label="Manual Invoice" />
+          <Tab value="orders" label={`From Pending Orders (${orders.length})`} />
+        </Tabs>
+      </Box>
       <DialogContent dividers>
         {genError && <Alert severity="error" sx={{ mb: 2 }}>{genError}</Alert>}
-        {error && <Alert severity="error" sx={{ mb: 2 }}>{apiError(error)}</Alert>}
-        {isLoading ? (
-          <Box sx={{ p: 4, textAlign: 'center' }}><CircularProgress /></Box>
-        ) : orders.length === 0 ? (
-          <Box sx={{ p: 4, textAlign: 'center', color: 'text.secondary' }}>
-            <ReceiptLongRounded sx={{ fontSize: 44, opacity: 0.3, mb: 1 }} />
-            <Typography fontWeight={600}>No pending orders to invoice</Typography>
-            <Typography variant="body2" sx={{ mt: 0.5 }}>All completed production orders have already been invoiced.</Typography>
+        {tab === 'manual' ? (
+          <Box component="form" id="manual-invoice-form" onSubmit={handleCreateManual} sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 2 }}>
+            <TextField
+              label="Customer Name"
+              required
+              size="small"
+              value={customerName}
+              onChange={(e) => setCustomerName(e.target.value)}
+            />
+            <TextField
+              label="Customer Contact"
+              size="small"
+              value={customerContact}
+              onChange={(e) => setCustomerContact(e.target.value)}
+            />
+            <TextField
+              label="Customer GSTIN"
+              size="small"
+              inputProps={{ maxLength: 15 }}
+              value={customerGstin}
+              onChange={(e) => setCustomerGstin(e.target.value)}
+            />
+            <TextField
+              label="Invoice Date"
+              type="date"
+              required
+              size="small"
+              slotProps={{ inputLabel: { shrink: true } }}
+              value={invoiceDate}
+              onChange={(e) => setInvoiceDate(e.target.value)}
+            />
+            <TextField
+              label="Invoice No (optional)"
+              placeholder="Auto-generated if left blank"
+              size="small"
+              value={invoiceNo}
+              onChange={(e) => setInvoiceNo(e.target.value)}
+            />
+            <TextField
+              label="Order / Reference"
+              size="small"
+              value={orderReference}
+              onChange={(e) => setOrderReference(e.target.value)}
+            />
+            <TextField
+              label="Customer Address"
+              size="small"
+              multiline
+              rows={2}
+              sx={{ gridColumn: { sm: '1 / -1' } }}
+              value={customerAddress}
+              onChange={(e) => setCustomerAddress(e.target.value)}
+            />
+            <TextField
+              label="Subtotal (₹)"
+              type="number"
+              required
+              size="small"
+              inputProps={{ min: 0, step: '0.01' }}
+              value={subtotal}
+              onChange={(e) => setSubtotal(e.target.value)}
+            />
+            <TextField
+              label="Discount (₹)"
+              type="number"
+              size="small"
+              inputProps={{ min: 0, step: '0.01' }}
+              value={discount}
+              onChange={(e) => setDiscount(e.target.value)}
+            />
+            <TextField
+              label="GST (%)"
+              type="number"
+              size="small"
+              inputProps={{ min: 0, max: 100, step: '0.01' }}
+              value={gstPercent}
+              onChange={(e) => setGstPercent(e.target.value)}
+            />
+            <TextField
+              select
+              label="Payment Status"
+              size="small"
+              value={paymentStatus}
+              onChange={(e) => setPaymentStatus(e.target.value as 'paid' | 'partial' | 'unpaid')}
+            >
+              <MenuItem value="paid">Paid</MenuItem>
+              <MenuItem value="partial">Partial</MenuItem>
+              <MenuItem value="unpaid">Unpaid</MenuItem>
+            </TextField>
+            <TextField
+              label="Description / Notes"
+              size="small"
+              multiline
+              rows={2}
+              sx={{ gridColumn: { sm: '1 / -1' } }}
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+            />
+            <Box sx={{ gridColumn: { sm: '1 / -1' }, p: 1.5, borderRadius: 1.5, bgcolor: 'action.hover', display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 2 }}>
+              <Typography fontSize={13}>Taxable: <b>{fmt(taxableNum)}</b></Typography>
+              <Typography fontSize={13}>GST ({gstNum}%): <b>{fmt(gstAmountNum)}</b></Typography>
+              <Typography fontSize={14} color="primary.main">Grand Total: <b>{fmt(grandTotalNum)}</b></Typography>
+            </Box>
           </Box>
         ) : (
-          <Table size="small">
-            <TableHead>
-              <TableRow>
-                <TableCell sx={{ fontWeight: 700 }}>Job No</TableCell>
-                <TableCell sx={{ fontWeight: 700 }}>Type</TableCell>
-                <TableCell sx={{ fontWeight: 700 }}>Customer</TableCell>
-                <TableCell sx={{ fontWeight: 700 }}>Total</TableCell>
-                <TableCell sx={{ fontWeight: 700 }}>Delivery</TableCell>
-                <TableCell align="right" sx={{ fontWeight: 700 }}>Action</TableCell>
-              </TableRow>
-            </TableHead>
-            <TableBody>
-              {orders.map((o) => (
-                <TableRow key={`${o.kind}-${o.id}`}>
-                  <TableCell sx={{ fontWeight: 700 }}>{o.job_number}</TableCell>
-                  <TableCell><Chip size="small" label={o.kind === 'in' ? 'In Job' : 'Out Job'} /></TableCell>
-                  <TableCell>{o.customer_name || '—'}</TableCell>
-                  <TableCell sx={{ fontWeight: 600 }}>₹{Number(o.total_amount).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</TableCell>
-                  <TableCell><Chip size="small" variant="outlined" label={o.delivery_status.toUpperCase()} /></TableCell>
-                  <TableCell align="right">
-                    <Button
-                      size="small"
-                      variant="contained"
-                      disabled={generatingId === o.id}
-                      onClick={() => handleGenerate(o)}
-                    >
-                      {generatingId === o.id ? 'Generating…' : 'Generate Invoice'}
-                    </Button>
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+          <>
+            {error && <Alert severity="error" sx={{ mb: 2 }}>{apiError(error)}</Alert>}
+            {isLoading ? (
+              <Box sx={{ p: 4, textAlign: 'center' }}><CircularProgress /></Box>
+            ) : orders.length === 0 ? (
+              <Box sx={{ p: 4, textAlign: 'center', color: 'text.secondary' }}>
+                <ReceiptLongRounded sx={{ fontSize: 44, opacity: 0.3, mb: 1 }} />
+                <Typography fontWeight={600}>No pending orders to invoice</Typography>
+                <Typography variant="body2" sx={{ mt: 0.5 }}>All completed production orders have already been invoiced.</Typography>
+              </Box>
+            ) : (
+              <Table size="small">
+                <TableHead>
+                  <TableRow>
+                    <TableCell sx={{ fontWeight: 700 }}>Job No</TableCell>
+                    <TableCell sx={{ fontWeight: 700 }}>Type</TableCell>
+                    <TableCell sx={{ fontWeight: 700 }}>Customer</TableCell>
+                    <TableCell sx={{ fontWeight: 700 }}>Total</TableCell>
+                    <TableCell sx={{ fontWeight: 700 }}>Delivery</TableCell>
+                    <TableCell align="right" sx={{ fontWeight: 700 }}>Action</TableCell>
+                  </TableRow>
+                </TableHead>
+                <TableBody>
+                  {orders.map((o) => (
+                    <TableRow key={`${o.kind}-${o.id}`}>
+                      <TableCell sx={{ fontWeight: 700 }}>{o.job_number}</TableCell>
+                      <TableCell><Chip size="small" label={o.kind === 'in' ? 'In Job' : 'Out Job'} /></TableCell>
+                      <TableCell>{o.customer_name || '—'}</TableCell>
+                      <TableCell sx={{ fontWeight: 600 }}>₹{Number(o.total_amount).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</TableCell>
+                      <TableCell><Chip size="small" variant="outlined" label={o.delivery_status.toUpperCase()} /></TableCell>
+                      <TableCell align="right">
+                        <Button
+                          size="small"
+                          variant="contained"
+                          disabled={generatingId === o.id}
+                          onClick={() => handleGenerate(o)}
+                        >
+                          {generatingId === o.id ? 'Generating…' : 'Generate Invoice'}
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            )}
+          </>
         )}
       </DialogContent>
+      {tab === 'manual' && (
+        <DialogActions sx={{ px: 3, py: 1.5 }}>
+          <Button onClick={onClose} disabled={creatingManual}>Cancel</Button>
+          <Button type="submit" form="manual-invoice-form" variant="contained" disabled={creatingManual}>
+            {creatingManual ? 'Creating…' : 'Create Invoice'}
+          </Button>
+        </DialogActions>
+      )}
     </Dialog>
   )
 }

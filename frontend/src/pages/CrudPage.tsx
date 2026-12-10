@@ -165,6 +165,7 @@ export function CrudPage({ resourceKey, embedded = false }: { resourceKey: strin
   const [outJobPriority, setOutJobPriority] = useState(searchParams.get('priority') || '')
   const [outJobStatus, setOutJobStatus] = useState(searchParams.get('status') || '')
   const [selectedInvoiceId, setSelectedInvoiceId] = useState<number | null>(null)
+  const [confirmDeletePipelineJob, setConfirmDeletePipelineJob] = useState<ApiRecord | null>(null)
   const allowedFilters = ['status', 'priority', 'printing_status', 'finishing_status', 'payment_status', 'low_stock', 'job', 'account', 'category']
   const filters = Object.fromEntries([...searchParams.entries()].filter(([key]) => allowedFilters.includes(key)))
   const filterKey = JSON.stringify(filters)
@@ -244,6 +245,7 @@ export function CrudPage({ resourceKey, embedded = false }: { resourceKey: strin
       if (resourceKey === 'users') await refresh()
       setDialogOpen(false)
       setEditing(null)
+      setConfirmDeletePipelineJob(null)
       setSaveError('')
     },
     onError: (error) => setSaveError(apiError(error)),
@@ -256,6 +258,7 @@ export function CrudPage({ resourceKey, embedded = false }: { resourceKey: strin
         queryClient.invalidateQueries({ queryKey: ['resource'] }),
         queryClient.invalidateQueries({ queryKey: ['dashboard'] }),
       ])
+      setConfirmDeletePipelineJob(null)
       setSaveError('')
     },
     onError: (error) => setSaveError(apiError(error)),
@@ -271,6 +274,33 @@ export function CrudPage({ resourceKey, embedded = false }: { resourceKey: strin
         queryClient.invalidateQueries({ queryKey: ['dashboard'] }),
       ])
       setNotice('In Job cancelled.')
+      setConfirmDeletePipelineJob(null)
+      setSaveError('')
+    },
+    onError: (error) => setSaveError(apiError(error)),
+  })
+
+  const releaseCompletedInJobsMutation = useMutation({
+    mutationFn: async () => (await api.post<{ released_count: number; skipped_count: number }>('/in-jobs/release-completed-to-delivery/')).data,
+    onSuccess: async (result) => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['resource'] }),
+        queryClient.invalidateQueries({ queryKey: ['in-job-summary'] }),
+        queryClient.invalidateQueries({ queryKey: ['dashboard'] }),
+      ])
+      const released = result.released_count || 0
+      const skipped = result.skipped_count || 0
+      if (released > 0) {
+        setNotice(
+          `Sent ${released} completed job${released === 1 ? '' : 's'} to Delivery.${
+            skipped > 0 ? ` (${skipped} skipped due to zero or pending payment.)` : ''
+          }`
+        )
+      } else if (skipped > 0) {
+        setNotice(`No jobs sent to Delivery. ${skipped} completed job${skipped === 1 ? ' has' : 's have'} zero or pending payment.`)
+      } else {
+        setNotice('No completed In Jobs ready to send to Delivery.')
+      }
       setSaveError('')
     },
     onError: (error) => setSaveError(apiError(error)),
@@ -289,6 +319,7 @@ export function CrudPage({ resourceKey, embedded = false }: { resourceKey: strin
       queryClient.invalidateQueries({ queryKey: ['resource'] })
       queryClient.invalidateQueries({ queryKey: ['dashboard'] })
       setWorkflow(null)
+      setConfirmDeletePipelineJob(null)
       setSaveError('')
     },
     onError: (error) => setSaveError(apiError(error)),
@@ -304,6 +335,7 @@ export function CrudPage({ resourceKey, embedded = false }: { resourceKey: strin
         queryClient.invalidateQueries({ queryKey: ['dashboard'] }),
       ])
       setNotice('Out Job cancelled.')
+      setConfirmDeletePipelineJob(null)
       setSaveError('')
     },
     onError: (error) => setSaveError(apiError(error)),
@@ -320,6 +352,7 @@ export function CrudPage({ resourceKey, embedded = false }: { resourceKey: strin
       ])
       setStatusModalJob(null)
       setNotice('Out Job status updated.')
+      setConfirmDeletePipelineJob(null)
       setSaveError('')
     },
     onError: (error) => setSaveError(apiError(error)),
@@ -441,7 +474,16 @@ export function CrudPage({ resourceKey, embedded = false }: { resourceKey: strin
             <Tab value="cancelled" label={<Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>Cancelled <Chip size="small" label={inJobStats.cancelled} /></Box>} />
           </Tabs>
           <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
-            {can('delivery') && <Button component={RouterLink} to="/deliveries" variant="outlined" color="success">Completed Jobs → Delivery</Button>}
+            {can('delivery') && (
+              <Button
+                variant="outlined"
+                color="success"
+                disabled={releaseCompletedInJobsMutation.isPending}
+                onClick={() => releaseCompletedInJobsMutation.mutate()}
+              >
+                {releaseCompletedInJobsMutation.isPending ? 'Sending...' : 'Completed Jobs → Delivery'}
+              </Button>
+            )}
             <Button variant="contained" onClick={openCreate}>＋ Add In Job</Button>
           </Box>
         </Box>
@@ -533,7 +575,7 @@ export function CrudPage({ resourceKey, embedded = false }: { resourceKey: strin
           </Button>
         </Card>
       </>}
-      {resourceKey === 'enquiries' && deleteMutation.isError && <Alert severity="error" sx={{ mb: 2 }}>{apiError(deleteMutation.error)}</Alert>}
+      {['enquiries', 'pipeline'].includes(resourceKey) && deleteMutation.isError && <Alert severity="error" sx={{ mb: 2 }}>{apiError(deleteMutation.error)}</Alert>}
       {resourceKey === 'finance' && <FinanceSummary />}
       {['customer-payments', 'vendor-payments'].includes(resourceKey) && <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mb: 2 }}>
         {resourceKey === 'customer-payments'
@@ -821,7 +863,7 @@ export function CrudPage({ resourceKey, embedded = false }: { resourceKey: strin
                       {resourceKey === 'in-jobs' && auth?.user.is_superuser && <TableCell padding="checkbox"><Checkbox checked={selectedJobIds.includes(Number(row.id))} disabled={Boolean(row.accepted_by) || row.printing_status !== 'pending'} onChange={(event) => setSelectedJobIds((current) => event.target.checked ? [...new Set([...current, Number(row.id)])] : current.filter((id) => id !== Number(row.id)))} /></TableCell>}
                       {columns.map((column, index) => <TableCell key={column.key} sx={{ fontWeight: index === 0 ? 700 : 400, whiteSpace: 'nowrap' }}><CellValue value={row[column.key]} column={column} /></TableCell>)}
                       {!config.readOnly && <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
-                        {resourceKey === 'pipeline' && <><Tooltip title="Convert to in job"><IconButton size="small" color="secondary" onClick={() => navigate(`/pipeline/${row.id}/convert-to-in-job`)}><FactoryRounded fontSize="small" /></IconButton></Tooltip><Tooltip title="Convert to out job"><IconButton size="small" color="primary" onClick={() => navigate(`/pipeline/${row.id}/convert-to-out-job`)}><LocalShippingRounded fontSize="small" /></IconButton></Tooltip></>}
+                        {resourceKey === 'pipeline' && <><Tooltip title="Convert to in job"><IconButton size="small" color="secondary" onClick={() => navigate(`/pipeline/${row.id}/convert-to-in-job`)}><FactoryRounded fontSize="small" /></IconButton></Tooltip><Tooltip title="Convert to out job"><IconButton size="small" color="primary" onClick={() => navigate(`/pipeline/${row.id}/convert-to-out-job`)}><LocalShippingRounded fontSize="small" /></IconButton></Tooltip><Tooltip title="Delete pipeline job"><IconButton size="small" color="error" aria-label={`Delete Pipeline Job ${row.job_number}`} disabled={deleteMutation.isPending} onClick={() => setConfirmDeletePipelineJob(row)}><DeleteOutlineRounded fontSize="small" /></IconButton></Tooltip></>}
                         {resourceKey === 'enquiries' && <>
                           {can('pipeline') && <Tooltip title="Convert to pipeline job"><IconButton size="small" color="primary" aria-label="Convert to pipeline job" onClick={() => navigate('/pipeline/new', { state: { sourceEnquiry: row } })}><AccountTreeRounded fontSize="small" /></IconButton></Tooltip>}
                           {can('quotations') && <Tooltip title="Convert to quotation"><IconButton size="small" color="secondary" aria-label="Convert to quotation" onClick={() => navigate('/quotations/new', { state: { sourceEnquiry: row } })}><RequestQuoteRounded fontSize="small" /></IconButton></Tooltip>}
@@ -1200,6 +1242,34 @@ export function CrudPage({ resourceKey, embedded = false }: { resourceKey: strin
       {selectedInvoiceId && (
         <InvoicePreviewDialog invoiceId={selectedInvoiceId} onClose={() => setSelectedInvoiceId(null)} />
       )}
+
+      <Dialog open={Boolean(confirmDeletePipelineJob)} onClose={() => !deleteMutation.isPending && setConfirmDeletePipelineJob(null)} maxWidth="xs" fullWidth>
+        <DialogTitle sx={{ fontWeight: 700 }}>Delete Pipeline Job</DialogTitle>
+        <DialogContent>
+          <Typography fontSize={14} color="text.secondary">
+            Are you sure you want to delete pipeline job{' '}
+            <strong>{String(confirmDeletePipelineJob?.job_number || '')}</strong>
+            {confirmDeletePipelineJob?.client_name ? ` (${String(confirmDeletePipelineJob.client_name)})` : ''}? This will permanently delete it from the database.
+          </Typography>
+        </DialogContent>
+        <DialogActions sx={{ px: 2.5, py: 1.5 }}>
+          <Button onClick={() => setConfirmDeletePipelineJob(null)} disabled={deleteMutation.isPending}>
+            No
+          </Button>
+          <Button
+            variant="contained"
+            color="error"
+            disabled={deleteMutation.isPending || !confirmDeletePipelineJob}
+            onClick={() => {
+              if (confirmDeletePipelineJob) {
+                deleteMutation.mutate(Number(confirmDeletePipelineJob.id))
+              }
+            }}
+          >
+            {deleteMutation.isPending ? 'Deleting...' : 'Yes'}
+          </Button>
+        </DialogActions>
+      </Dialog>
     </>
   )
 }

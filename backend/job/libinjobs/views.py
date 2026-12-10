@@ -1,4 +1,5 @@
 import mimetypes
+import uuid
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.contrib.auth import get_user_model
@@ -646,6 +647,23 @@ class InJobViewSet(JobClaimMixin, SearchableModelViewSet):
                 job.assigned_users.add(*users)
         return Response({'assigned_jobs': len(jobs), 'assigned_users': len(users)})
 
+    @action(detail=False, methods=('post',), url_path='release-completed-to-delivery')
+    def release_completed_to_delivery(self, request):
+        completed_jobs = self.get_queryset().filter(
+            printing_status=InJob.ProductionStatus.COMPLETED,
+            finishing_status=InJob.ProductionStatus.COMPLETED,
+        )
+        released_count = 0
+        skipped_count = 0
+        with transaction.atomic():
+            for job in completed_jobs:
+                delivery = handoff_completed_job_to_delivery(job, request.user)
+                if delivery:
+                    released_count += 1
+                else:
+                    skipped_count += 1
+        return Response({'released_count': released_count, 'skipped_count': skipped_count})
+
 
 class OutJobViewSet(JobClaimMixin, SearchableModelViewSet):
     offer_statuses = (OutJob.Status.PENDING, OutJob.Status.SENT)
@@ -899,7 +917,39 @@ class InvoiceViewSet(SearchableModelViewSet):
     )
 
     def perform_create(self, serializer):
-        save_with_branch(serializer, self.request, created_by=self.request.user)
+        company = CompanySettings.get_instance()
+        extra = {}
+        if not (serializer.validated_data.get('invoice_no') or '').strip():
+            extra['invoice_no'] = f'TEMP-{uuid.uuid4().hex[:12]}'
+        if company:
+            snapshot_defaults = {
+                'company_name_snapshot': company.company_name,
+                'company_address_snapshot': company.address,
+                'company_gstin_snapshot': company.gstin,
+                'company_contact_snapshot': company.contact_number,
+                'company_email_snapshot': company.email,
+                'authorized_person_snapshot': company.authorized_person_name,
+                'authorized_designation_snapshot': company.authorized_person_designation,
+                'terms_snapshot': company.terms_and_conditions,
+            }
+            if company.company_logo:
+                try:
+                    snapshot_defaults['company_logo_url'] = company.company_logo.url
+                except Exception:
+                    pass
+            if company.digital_signature:
+                try:
+                    snapshot_defaults['signature_url'] = company.digital_signature.url
+                except Exception:
+                    pass
+            for key, val in snapshot_defaults.items():
+                if not serializer.validated_data.get(key) and val:
+                    extra[key] = val
+        invoice = save_with_branch(serializer, self.request, created_by=self.request.user, **extra)
+        if invoice.invoice_no.startswith('TEMP-'):
+            final_invoice_no = f'INV-{timezone.localdate().year}-{invoice.pk:06d}'
+            Invoice.objects.filter(pk=invoice.pk).update(invoice_no=final_invoice_no)
+            invoice.invoice_no = final_invoice_no
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -939,6 +989,14 @@ class InvoiceViewSet(SearchableModelViewSet):
                 'quantity': getattr(job, 'quantity', 1),
                 'unit_price': str(job.total_amount),
                 'amount': str(job.total_amount),
+            })
+        else:
+            items.append({
+                'description': invoice.notes or invoice.order_reference or 'Printing Services',
+                'details': invoice.order_reference or '',
+                'quantity': 1,
+                'unit_price': str(invoice.subtotal),
+                'amount': str(invoice.subtotal),
             })
         data['line_items'] = items
         # Company settings for logo/signature (live URLs)

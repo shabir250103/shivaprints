@@ -265,7 +265,6 @@ export const resources: Record<string, ResourceConfig> = {
       { key: 'job_type', label: 'Job Type' },
       { key: 'job_value', label: 'Job Value', kind: 'money' },
       { key: 'delivery_date', label: 'Delivery date', kind: 'date' },
-      { key: 'status', label: 'Status', kind: 'status' },
       { key: 'contact_person', label: 'Contact' },
       { key: 'method', label: 'Method' },
       { key: 'delivery_charges', label: 'Charges', kind: 'money' },
