@@ -979,10 +979,12 @@ class InvoiceViewSet(SearchableModelViewSet):
         """Return full invoice data enriched with job line items for PDF generation."""
         invoice = self.get_object()
         data = InvoiceSerializer(invoice, context={'request': request}).data
-        # Build line items from job
+        # Build line items from stored manual line_items or linked job
         job = invoice.job
         items = []
-        if job:
+        if invoice.line_items:
+            items = invoice.line_items
+        elif job:
             items.append({
                 'description': getattr(job, 'job_type', '') or 'Printing Service',
                 'details': getattr(job, 'job_name', '') or getattr(job, 'description', '') or '',
@@ -992,7 +994,7 @@ class InvoiceViewSet(SearchableModelViewSet):
             })
         else:
             items.append({
-                'description': invoice.notes or invoice.order_reference or 'Printing Services',
+                'description': invoice.subject or invoice.notes or invoice.order_reference or 'Printing Services',
                 'details': invoice.order_reference or '',
                 'quantity': 1,
                 'unit_price': str(invoice.subtotal),

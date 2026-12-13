@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  Alert, Badge, Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle,
+  Alert, Autocomplete, Badge, Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle,
   Divider, IconButton, InputAdornment, MenuItem, Pagination, Paper,
   Tab, Table, TableBody, TableCell, TableHead, TableRow, Tabs, TextField, Tooltip, Typography,
 } from '@mui/material'
@@ -13,14 +13,21 @@ import PrintRounded from '@mui/icons-material/PrintRounded'
 import CloseRounded from '@mui/icons-material/CloseRounded'
 import FilterListRounded from '@mui/icons-material/FilterListRounded'
 import AddRounded from '@mui/icons-material/AddRounded'
+import DeleteOutlineRounded from '@mui/icons-material/DeleteOutlineRounded'
+import TableViewRounded from '@mui/icons-material/TableViewRounded'
 import { api, apiError, resolveMediaUrl } from '../api/client'
-import { generateInvoicePDF, type InvoiceData } from '../utils/pdf'
+import { fmtNum, formatInvoiceDate, generateInvoicePDF, getPlaceOfSupply, type InvoiceData } from '../utils/pdf'
+import { exportReportToExcel } from '../utils/reportExport'
 
 type Invoice = {
   id: number
   invoice_no: string
   invoice_date: string
   order_reference: string
+  terms?: string
+  due_date?: string | null
+  subject?: string
+  round_off?: string
   customer_name_snapshot: string
   customer_name: string
   customer_address_snapshot?: string
@@ -55,7 +62,7 @@ type Invoice = {
 }
 
 type InvoicePreviewData = Invoice & {
-  line_items: Array<{ description: string; details?: string; quantity: number | string; unit_price: string; amount: string }>
+  line_items: Array<{ description: string; details?: string; hsn_sac?: string; quantity: number | string; unit_price: string; amount: string }>
   company: {
     company_name: string; address: string; gstin: string; contact_number: string
     email: string; company_logo_url: string; digital_signature_url: string
@@ -108,106 +115,199 @@ export function InvoicePreviewDialog({ invoiceId, onClose }: { invoiceId: number
   const handlePrint = () => {
     const printWindow = window.open('', '_blank', 'width=900,height=700')
     if (!printWindow) return
-    const companyName = inv.company?.company_name || inv.company_name_snapshot || 'Company'
+    const companyName = inv.company?.company_name || inv.company_name_snapshot || 'LIBIN PRINTS'
+    const companyAddr = inv.company?.address || inv.company_address_snapshot || ''
+    const companyGstin = inv.company?.gstin || inv.company_gstin_snapshot || ''
+    const companyContact = inv.company?.contact_number || inv.company_contact_snapshot || ''
+    const companyEmail = inv.company?.email || inv.company_email_snapshot || ''
     const customerName = inv.customer_name_snapshot || inv.customer_name || ''
+    const customerAddr = inv.customer_address_snapshot || ''
+    const customerGstin = inv.customer_gstin_snapshot || ''
+    const customerContact = inv.customer_contact_snapshot || ''
     const isIGST = inv.is_igst_applicable
-    const halfGst = Number(inv.gst_percent) / 2
+    const gstPct = Number(inv.gst_percent || 0)
+    const halfGst = gstPct / 2
+    const formattedDate = formatInvoiceDate(inv.invoice_date)
+    const formattedDueDate = formatInvoiceDate(inv.due_date || inv.invoice_date)
+    const placeOfSupply = getPlaceOfSupply(customerGstin, companyGstin)
+    const subtotalNum = Number(inv.subtotal || 0)
+    const taxableNum = Number(inv.taxable_amount || 0)
+    const taxScale = subtotalNum > 0 ? taxableNum / subtotalNum : 1
+    const items = inv.line_items?.length
+      ? inv.line_items
+      : [{ description: 'Printing Services', details: inv.order_reference || '', hsn_sac: '998912', quantity: 1, unit_price: inv.subtotal, amount: inv.subtotal }]
+    const termsText = inv.company?.terms_and_conditions || inv.terms_snapshot || ''
+    const logoUrl = inv.company?.company_logo_url || inv.company_logo_url
+    const sigUrl = inv.company?.digital_signature_url || inv.signature_url
+    const sigName = inv.company?.authorized_person_name || inv.authorized_person_snapshot || 'Authorised Signatory'
+    const sigDesig = inv.company?.authorized_person_designation || inv.authorized_designation_snapshot || ''
+    const isPaid = inv.payment_status === 'paid'
+
     printWindow.document.write(`<!DOCTYPE html><html><head>
       <title>Invoice ${inv.invoice_no}</title>
       <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
-        body { font-family: Arial, sans-serif; font-size: 12px; color: #222; }
-        .header { background: #17212b; color: white; padding: 20px; display: flex; justify-content: space-between; align-items: flex-start; }
-        .logo { max-height: 60px; max-width: 120px; }
-        .company-name { font-size: 18px; font-weight: bold; margin-bottom: 4px; }
-        .company-detail { font-size: 10px; color: #ccc; }
-        .invoice-badge { background: #ef6c3e; color: white; padding: 6px 18px; border-radius: 4px; font-size: 14px; font-weight: bold; }
-        .meta-row { display: flex; gap: 16px; padding: 12px 20px; background: #f5f3ef; font-size: 11px; color: #555; }
-        .parties { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; padding: 16px 20px; }
-        .party-box { border: 1px solid #ddd; border-radius: 6px; padding: 12px; }
-        .party-label { font-size: 9px; font-weight: bold; color: #ef6c3e; text-transform: uppercase; margin-bottom: 4px; }
-        .party-name { font-size: 13px; font-weight: bold; color: #17212b; margin-bottom: 2px; }
-        .party-detail { font-size: 10px; color: #666; line-height: 1.5; }
-        table { width: calc(100% - 40px); margin: 0 20px; border-collapse: collapse; }
-        thead { background: #17212b; color: white; }
-        th, td { padding: 7px 10px; text-align: left; font-size: 11px; border: 1px solid #ddd; }
+        body { font-family: Arial, sans-serif; font-size: 11px; color: #222; padding: 16px; }
+        .invoice-frame { border: 1px solid #999; max-width: 820px; margin: 0 auto; }
+        .header { display: flex; justify-content: space-between; align-items: flex-end; padding: 14px 16px; border-bottom: 1px solid #999; }
+        .header-left { display: flex; gap: 14px; align-items: flex-start; }
+        .logo { max-height: 74px; max-width: 80px; object-fit: contain; }
+        .company-name { font-size: 16px; font-weight: bold; text-transform: uppercase; margin-bottom: 3px; }
+        .company-detail { font-size: 10.5px; color: #333; line-height: 1.45; white-space: pre-line; }
+        .tax-title { font-family: Georgia, 'Times New Roman', serif; font-size: 26px; font-weight: normal; color: #111; letter-spacing: 0.5px; }
+        .two-col { display: grid; grid-template-columns: 1fr 1fr; border-bottom: 1px solid #999; }
+        .col-box { padding: 8px 12px; }
+        .col-box:first-child { border-right: 1px solid #999; }
+        .meta-line { display: flex; font-size: 10.5px; line-height: 1.65; }
+        .meta-label { width: 100px; color: #444; }
+        .meta-val { font-weight: bold; color: #111; }
+        .party-hdr-row { display: grid; grid-template-columns: 1fr 1fr; background: #f2f4f7; border-bottom: 1px solid #999; }
+        .party-hdr { padding: 5px 12px; font-weight: bold; font-size: 10.5px; color: #333; }
+        .party-hdr:first-child { border-right: 1px solid #999; }
+        .party-name { font-size: 11.5px; font-weight: bold; color: #1a56db; margin-bottom: 2px; }
+        .party-detail { font-size: 10.5px; color: #333; line-height: 1.45; white-space: pre-line; }
+        table { width: 100%; border-collapse: collapse; }
+        thead { background: #f2f4f7; }
+        th, td { padding: 6px 8px; font-size: 10.5px; border-bottom: 1px solid #999; border-right: 1px solid #999; vertical-align: top; }
+        th:last-child, td:last-child { border-right: none; }
+        th { font-weight: bold; color: #222; }
         .right { text-align: right; }
         .center { text-align: center; }
-        .summary { width: 240px; margin-left: auto; margin-right: 20px; margin-top: 12px; }
-        .summary-row { display: flex; justify-content: space-between; padding: 4px 8px; font-size: 11px; border-bottom: 1px solid #eee; }
-        .summary-total { display: flex; justify-content: space-between; padding: 7px 8px; background: #ef6c3e; color: white; font-weight: bold; font-size: 13px; }
-        .words { padding: 8px 20px; font-size: 10px; color: #555; font-style: italic; }
-        .sig-box { width: 200px; margin-left: auto; margin-right: 20px; margin-top: 20px; border: 1px solid #ddd; border-radius: 6px; padding: 10px; text-align: center; }
-        .sig-label { font-size: 9px; font-weight: bold; color: #ef6c3e; margin-bottom: 6px; }
-        .sig-img { max-width: 160px; max-height: 50px; }
-        .sig-line { border-top: 1px solid #ccc; margin: 8px 0; }
-        .sig-name { font-size: 11px; font-weight: bold; }
-        .sig-desig { font-size: 9px; color: #888; }
-        .footer { margin-top: 20px; background: #17212b; color: #aaa; padding: 10px 20px; font-size: 9px; }
-        @media print { body { margin: 0; } }
+        .bottom-split { display: grid; grid-template-columns: 56% 44%; }
+        .bottom-left { padding: 10px 12px; border-right: 1px solid #999; font-size: 10.5px; line-height: 1.5; }
+        .bottom-right { display: flex; flex-direction: column; justify-content: space-between; }
+        .summary-wrap { padding: 8px 12px; }
+        .summary-row { display: flex; justify-content: space-between; padding: 3px 0; font-size: 10.5px; }
+        .summary-row.bold { font-weight: bold; font-size: 11.5px; color: #111; }
+        .summary-row .red { color: #dc2626; }
+        .sig-wrap { border-top: 1px solid #999; padding: 10px 12px; text-align: center; }
+        .sig-img { max-width: 150px; max-height: 48px; margin-bottom: 4px; }
+        .sig-name { font-size: 10.5px; font-weight: bold; }
+        .sig-desig { font-size: 9.5px; color: #666; }
+        .sec-label { color: #444; margin-top: 6px; }
+        @media print { body { padding: 0; } }
       </style>
     </head><body>
-      <div class="header">
-        <div>
-          ${(inv.company?.company_logo_url || inv.company_logo_url) ? `<img class="logo" src="${resolveMediaUrl(inv.company?.company_logo_url || inv.company_logo_url)}" />` : ''}
-          <div class="company-name">${companyName}</div>
-          <div class="company-detail">${inv.company?.address || inv.company_address_snapshot || ''}</div>
-          ${inv.company?.gstin || inv.company_gstin_snapshot ? `<div class="company-detail">GSTIN: ${inv.company?.gstin || inv.company_gstin_snapshot}</div>` : ''}
+      <div class="invoice-frame">
+        <div class="header">
+          <div class="header-left">
+            ${logoUrl ? `<img class="logo" src="${resolveMediaUrl(logoUrl)}" />` : ''}
+            <div>
+              <div class="company-name">${companyName}</div>
+              ${companyAddr ? `<div class="company-detail">${companyAddr}</div>` : ''}
+              ${companyGstin ? `<div class="company-detail">GSTIN ${companyGstin}</div>` : ''}
+              ${companyContact ? `<div class="company-detail">${companyContact}</div>` : ''}
+              ${companyEmail ? `<div class="company-detail">${companyEmail}</div>` : ''}
+            </div>
+          </div>
+          <div class="tax-title">TAX INVOICE</div>
         </div>
-        <div class="invoice-badge">TAX INVOICE</div>
-      </div>
-      <div class="meta-row">
-        <span><b>Invoice No:</b> ${inv.invoice_no}</span>
-        <span><b>Date:</b> ${inv.invoice_date}</span>
-        ${inv.order_reference ? `<span><b>Order Ref:</b> ${inv.order_reference}</span>` : ''}
-        <span><b>Payment:</b> ${inv.payment_status?.toUpperCase()}</span>
-      </div>
-      <div class="parties">
-        <div class="party-box">
-          <div class="party-label">Bill From</div>
-          <div class="party-name">${companyName}</div>
-          <div class="party-detail">${(inv.company?.address || inv.company_address_snapshot || '').replace(/\n/g, '<br/>')}</div>
-          ${inv.company?.gstin || inv.company_gstin_snapshot ? `<div class="party-detail"><b>GSTIN:</b> ${inv.company?.gstin || inv.company_gstin_snapshot}</div>` : ''}
+        <div class="two-col">
+          <div class="col-box">
+            <div class="meta-line"><span class="meta-label">#</span><span class="meta-val">: ${inv.invoice_no}</span></div>
+            <div class="meta-line"><span class="meta-label">Invoice Date</span><span class="meta-val">: ${formattedDate}</span></div>
+            <div class="meta-line"><span class="meta-label">Terms</span><span class="meta-val">: ${inv.terms || (inv.order_reference ? `Order Ref: ${inv.order_reference}` : 'Due on Receipt')}</span></div>
+            <div class="meta-line"><span class="meta-label">Due Date</span><span class="meta-val">: ${formattedDueDate}</span></div>
+            ${inv.order_reference && inv.terms ? `<div class="meta-line"><span class="meta-label">Order Number</span><span class="meta-val">: ${inv.order_reference}</span></div>` : ''}
+          </div>
+          <div class="col-box">
+            <div class="meta-line"><span class="meta-label">Place Of Supply</span><span class="meta-val">: ${placeOfSupply}</span></div>
+          </div>
         </div>
-        <div class="party-box">
-          <div class="party-label">Bill To</div>
-          <div class="party-name">${customerName}</div>
-          <div class="party-detail">${(inv.customer_address_snapshot || '').replace(/\n/g, '<br/>')}</div>
-          ${inv.customer_gstin_snapshot ? `<div class="party-detail"><b>GSTIN:</b> ${inv.customer_gstin_snapshot}</div>` : ''}
-          ${inv.customer_contact_snapshot ? `<div class="party-detail">${inv.customer_contact_snapshot}</div>` : ''}
+        <div class="party-hdr-row">
+          <div class="party-hdr">Bill To</div>
+          <div class="party-hdr">Ship To</div>
         </div>
-      </div>
-      <table>
-        <thead><tr><th>#</th><th>Description</th><th class="center">Qty</th><th class="right">Unit Price</th><th class="right">Amount</th></tr></thead>
-        <tbody>
-          ${(inv.line_items?.length ? inv.line_items : [{ description: 'Printing Services', quantity: 1, unit_price: inv.subtotal, amount: inv.subtotal }])
-            .map((item, i) => `<tr><td class="center">${i + 1}</td><td>${item.description}${item.details ? `<br/><small style="color:#888">${item.details}</small>` : ''}</td><td class="center">${item.quantity}</td><td class="right">${fmt(item.unit_price)}</td><td class="right">${fmt(item.amount)}</td></tr>`).join('')}
-        </tbody>
-      </table>
-      <div class="summary">
-        <div class="summary-row"><span>Subtotal</span><span>${fmt(inv.subtotal)}</span></div>
-        ${Number(inv.discount) > 0 ? `<div class="summary-row"><span>Discount</span><span>- ${fmt(inv.discount)}</span></div>` : ''}
-        <div class="summary-row"><span>Taxable Amount</span><span>${fmt(inv.taxable_amount)}</span></div>
-        ${isIGST
-          ? `<div class="summary-row"><span>IGST (${inv.gst_percent}%)</span><span>${fmt(inv.gst_amount)}</span></div>`
-          : `<div class="summary-row"><span>CGST (${halfGst}%)</span><span>${fmt(inv.cgst_amount)}</span></div>
-             <div class="summary-row"><span>SGST (${halfGst}%)</span><span>${fmt(inv.sgst_amount)}</span></div>`
-        }
-        <div class="summary-total"><span>Grand Total</span><span>${fmt(inv.grand_total)}</span></div>
-      </div>
-      <div class="words">Amount in words: ${inv.amount_in_words}</div>
-      ${(inv.company?.authorized_person_name || inv.authorized_person_snapshot) ? `
-      <div class="sig-box">
-        <div class="sig-label">Authorised Signatory</div>
-        ${(inv.company?.digital_signature_url || inv.signature_url) ? `<img class="sig-img" src="${resolveMediaUrl(inv.company?.digital_signature_url || inv.signature_url)}" />` : '<div style="height:40px"></div>'}
-        <div class="sig-line"></div>
-        <div class="sig-name">${inv.company?.authorized_person_name || inv.authorized_person_snapshot}</div>
-        ${(inv.company?.authorized_person_designation || inv.authorized_designation_snapshot) ? `<div class="sig-desig">${inv.company?.authorized_person_designation || inv.authorized_designation_snapshot}</div>` : ''}
-      </div>` : ''}
-      ${inv.notes ? `<div style="padding: 12px 20px; font-size: 10px; color: #555;"><b>Notes:</b> ${inv.notes}</div>` : ''}
-      <div class="footer">
-        ${inv.terms_snapshot || inv.company?.terms_and_conditions ? `<div>Terms: ${inv.terms_snapshot || inv.company?.terms_and_conditions}</div>` : ''}
-        <div style="margin-top:4px; text-align:center;">This is a computer-generated document.</div>
+        <div class="two-col">
+          <div class="col-box">
+            <div class="party-name">${customerName}</div>
+            ${customerAddr ? `<div class="party-detail">${customerAddr}</div>` : ''}
+            ${customerContact ? `<div class="party-detail">${customerContact}</div>` : ''}
+            ${customerGstin ? `<div class="party-detail">GSTIN ${customerGstin}</div>` : ''}
+          </div>
+          <div class="col-box">
+            ${customerAddr ? `<div class="party-detail">${customerAddr}</div>` : `<div class="party-detail">${customerName}</div>`}
+            ${customerGstin ? `<div class="party-detail">GSTIN ${customerGstin}</div>` : ''}
+          </div>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th rowspan="2" class="center" style="width:28px">#</th>
+              <th rowspan="2">Item &amp; Description</th>
+              <th rowspan="2" class="center" style="width:64px">HSN/SAC</th>
+              <th rowspan="2" class="right" style="width:58px">Qty</th>
+              <th rowspan="2" class="right" style="width:58px">Rate</th>
+              ${isIGST
+                ? `<th colspan="2" class="center">IGST</th>`
+                : `<th colspan="2" class="center">CGST</th><th colspan="2" class="center">SGST</th>`}
+              <th rowspan="2" class="right" style="width:74px">Amount</th>
+            </tr>
+            <tr>
+              ${isIGST
+                ? `<th class="right" style="width:42px">%</th><th class="right" style="width:60px">Amt</th>`
+                : `<th class="right" style="width:38px">%</th><th class="right" style="width:54px">Amt</th><th class="right" style="width:38px">%</th><th class="right" style="width:54px">Amt</th>`}
+            </tr>
+          </thead>
+          <tbody>
+            ${items.map((item, i) => {
+              const lineAmt = Number(item.amount || 0)
+              const taxableLine = lineAmt * taxScale
+              const igstAmt = (taxableLine * gstPct) / 100
+              const cgstAmt = (taxableLine * halfGst) / 100
+              const sgstAmt = (taxableLine * halfGst) / 100
+              return `<tr>
+                <td class="center">${i + 1}</td>
+                <td>${item.description}${item.details ? `<br/>${item.details}` : ''}</td>
+                <td class="center">${item.hsn_sac || '998912'}</td>
+                <td class="right">${fmtNum(item.quantity)}</td>
+                <td class="right">${fmtNum(item.unit_price)}</td>
+                ${isIGST
+                  ? `<td class="right">${gstPct}%</td><td class="right">${fmtNum(igstAmt)}</td>`
+                  : `<td class="right">${halfGst}%</td><td class="right">${fmtNum(cgstAmt)}</td><td class="right">${halfGst}%</td><td class="right">${fmtNum(sgstAmt)}</td>`}
+                <td class="right">${fmtNum(lineAmt)}</td>
+              </tr>`
+            }).join('')}
+          </tbody>
+        </table>
+        <div class="bottom-split">
+          <div class="bottom-left">
+            <div>Total In Words</div>
+            <div style="font-weight:bold; font-style:italic; margin-bottom:8px;">${inv.amount_in_words}</div>
+            <div class="sec-label">Notes</div>
+            <div style="margin-bottom:8px;">${inv.notes || 'Thanks for your business.'}</div>
+            ${termsText ? `<div class="sec-label">Terms &amp; Conditions</div><div style="margin-bottom:8px; white-space:pre-line;">${termsText}</div>` : ''}
+            ${(inv.company?.bank_name || inv.company?.bank_account_number || inv.company?.bank_ifsc) ? `
+              <div class="sec-label">Company Bank Details:</div>
+              <div>ACCOUNT NAME : ${companyName.toUpperCase()}</div>
+              ${inv.company?.bank_name ? `<div>BANK NAME : ${inv.company.bank_name}</div>` : ''}
+              ${inv.company?.bank_account_number ? `<div>A/c Number : ${inv.company.bank_account_number}</div>` : ''}
+              ${inv.company?.bank_ifsc ? `<div>IFSC CODE : ${inv.company.bank_ifsc}</div>` : ''}
+            ` : ''}
+          </div>
+          <div class="bottom-right">
+            <div class="summary-wrap">
+              <div class="summary-row"><span>Sub Total</span><span>${fmtNum(inv.subtotal)}</span></div>
+              ${Number(inv.discount) > 0 ? `<div class="summary-row"><span>Discount</span><span>(-) ${fmtNum(inv.discount)}</span></div>` : ''}
+              ${isIGST
+                ? `<div class="summary-row"><span>IGST (${gstPct}%)</span><span>${fmtNum(inv.gst_amount)}</span></div>`
+                : `<div class="summary-row"><span>CGST${halfGst} (${halfGst}%)</span><span>${fmtNum(inv.cgst_amount)}</span></div>
+                   <div class="summary-row"><span>SGST${halfGst} (${halfGst}%)</span><span>${fmtNum(inv.sgst_amount)}</span></div>`}
+              ${Number(inv.round_off || 0) !== 0 ? `<div class="summary-row"><span>Round Off</span><span>${fmtNum(inv.round_off || 0)}</span></div>` : ''}
+              <div class="summary-row bold"><span>Total</span><span>${fmt(inv.grand_total)}</span></div>
+              ${isPaid
+                ? `<div class="summary-row"><span>Payment Made</span><span class="red">(-) ${fmtNum(inv.grand_total)}</span></div>
+                   <div class="summary-row bold"><span>Balance Due</span><span>${fmt(0)}</span></div>`
+                : `<div class="summary-row"><span>Payment Status</span><span>${(inv.payment_status || 'UNPAID').toUpperCase()}</span></div>
+                   <div class="summary-row bold"><span>Balance Due</span><span>${fmt(inv.grand_total)}</span></div>`}
+            </div>
+            <div class="sig-wrap">
+              ${sigUrl ? `<img class="sig-img" src="${resolveMediaUrl(sigUrl)}" />` : '<div style="height:38px"></div>'}
+              <div class="sig-name">${sigName}</div>
+              ${sigDesig ? `<div class="sig-desig">${sigDesig}</div>` : ''}
+            </div>
+          </div>
+        </div>
       </div>
     </body></html>`)
     printWindow.document.close()
@@ -241,143 +341,267 @@ export function InvoicePreviewDialog({ invoiceId, onClose }: { invoiceId: number
         </Box>
       </DialogTitle>
       <Divider />
-      <DialogContent sx={{ p: 0, overflow: 'auto' }}>
+      <DialogContent sx={{ p: 0, overflow: 'auto', bgcolor: '#fafafa' }}>
         {/* Invoice Preview */}
-        <Box sx={{ p: { xs: 2, sm: 3 }, maxWidth: 860, mx: 'auto' }}>
-          {/* Header */}
-          <Box sx={{ bgcolor: '#17212b', color: 'white', p: 2.5, borderRadius: 2, mb: 2, display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-            <Box>
-              {(inv.company?.company_logo_url || inv.company_logo_url) && (
-                <Box component="img" src={resolveMediaUrl(inv.company?.company_logo_url || inv.company_logo_url)} alt="Logo"
-                  sx={{ maxHeight: 50, maxWidth: 100, mb: 1, objectFit: 'contain' }} />
-              )}
-              <Typography fontWeight={800} fontSize={16}>{inv.company?.company_name || inv.company_name_snapshot}</Typography>
-              {(inv.company?.address || inv.company_address_snapshot) && (
-                <Typography fontSize={11} color="rgba(255,255,255,0.65)" sx={{ whiteSpace: 'pre-line' }}>
-                  {inv.company?.address || inv.company_address_snapshot}
-                </Typography>
-              )}
-              {(inv.company?.gstin || inv.company_gstin_snapshot) && (
-                <Typography fontSize={11} color="rgba(255,255,255,0.65)">GSTIN: {inv.company?.gstin || inv.company_gstin_snapshot}</Typography>
-              )}
-            </Box>
-            <Box sx={{ bgcolor: 'primary.main', px: 2.5, py: 1, borderRadius: 1 }}>
-              <Typography fontWeight={700} fontSize={14}>TAX INVOICE</Typography>
-            </Box>
-          </Box>
+        {(() => {
+          const companyName = inv.company?.company_name || inv.company_name_snapshot || 'LIBIN PRINTS'
+          const companyAddr = inv.company?.address || inv.company_address_snapshot || ''
+          const companyGstin = inv.company?.gstin || inv.company_gstin_snapshot || ''
+          const companyContact = inv.company?.contact_number || inv.company_contact_snapshot || ''
+          const companyEmail = inv.company?.email || inv.company_email_snapshot || ''
+          const customerName = inv.customer_name_snapshot || inv.customer_name || ''
+          const customerAddr = inv.customer_address_snapshot || ''
+          const customerGstin = inv.customer_gstin_snapshot || ''
+          const customerContact = inv.customer_contact_snapshot || ''
+          const formattedDate = formatInvoiceDate(inv.invoice_date)
+          const formattedDueDate = formatInvoiceDate(inv.due_date || inv.invoice_date)
+          const placeOfSupply = getPlaceOfSupply(customerGstin, companyGstin)
+          const gstPct = Number(inv.gst_percent || 0)
+          const halfGst = gstPct / 2
+          const isIGST = inv.is_igst_applicable
+          const subtotalNum = Number(inv.subtotal || 0)
+          const taxableNum = Number(inv.taxable_amount || 0)
+          const taxScale = subtotalNum > 0 ? taxableNum / subtotalNum : 1
+          const items = inv.line_items?.length
+            ? inv.line_items
+            : [{ description: 'Printing Services', details: inv.order_reference || '', hsn_sac: '998912', quantity: 1, unit_price: inv.subtotal, amount: inv.subtotal }]
+          const termsText = inv.company?.terms_and_conditions || inv.terms_snapshot || ''
+          const isPaid = inv.payment_status === 'paid'
 
-          {/* Meta */}
-          <Box sx={{ display: 'flex', gap: 3, mb: 2, flexWrap: 'wrap' }}>
-            <Box><Typography variant="caption" color="text.secondary">Invoice No</Typography><Typography fontWeight={700}>{inv.invoice_no}</Typography></Box>
-            <Box><Typography variant="caption" color="text.secondary">Date</Typography><Typography fontWeight={600}>{inv.invoice_date}</Typography></Box>
-            {inv.order_reference && <Box><Typography variant="caption" color="text.secondary">Order Ref</Typography><Typography fontWeight={600}>{inv.order_reference}</Typography></Box>}
-            <Box><Typography variant="caption" color="text.secondary">Payment</Typography>
-              <Chip label={inv.payment_status?.toUpperCase()} color={statusColors[inv.payment_status] || 'default'} size="small" sx={{ ml: 0.5, fontWeight: 700 }} />
-            </Box>
-          </Box>
-
-          {/* Parties */}
-          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 2, mb: 3 }}>
-            {[
-              { label: 'BILL FROM', name: inv.company?.company_name || inv.company_name_snapshot, address: inv.company?.address || inv.company_address_snapshot, gstin: inv.company?.gstin || inv.company_gstin_snapshot, contact: inv.company?.contact_number || inv.company_contact_snapshot },
-              { label: 'BILL TO', name: inv.customer_name_snapshot || inv.customer_name, address: inv.customer_address_snapshot, gstin: inv.customer_gstin_snapshot, contact: inv.customer_contact_snapshot },
-            ].map((party) => (
-              <Box key={party.label} sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2, p: 2 }}>
-                <Typography fontSize={9} fontWeight={700} color="primary.main" textTransform="uppercase" mb={0.5}>{party.label}</Typography>
-                <Typography fontWeight={700} mb={0.5}>{party.name}</Typography>
-                {party.address && <Typography fontSize={12} color="text.secondary" sx={{ whiteSpace: 'pre-line' }}>{party.address}</Typography>}
-                {party.gstin && <Typography fontSize={11} mt={0.5}><b>GSTIN:</b> {party.gstin}</Typography>}
-                {party.contact && <Typography fontSize={11} color="text.secondary">{party.contact}</Typography>}
-              </Box>
-            ))}
-          </Box>
-
-          {/* Line items */}
-          <Paper elevation={0} sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2, overflow: 'hidden', mb: 2 }}>
-            <Table size="small">
-              <TableHead sx={{ bgcolor: '#17212b' }}>
-                <TableRow>
-                  {['#', 'Description', 'Qty', 'Unit Price', 'Amount'].map(h => (
-                    <TableCell key={h} sx={{ color: 'white', fontWeight: 700, fontSize: 12, py: 1 }}>{h}</TableCell>
-                  ))}
-                </TableRow>
-              </TableHead>
-              <TableBody>
-                {(inv.line_items?.length ? inv.line_items : [{ description: 'Printing Services', quantity: 1, unit_price: inv.subtotal, amount: inv.subtotal }]).map((item, i) => (
-                  <TableRow key={i} sx={{ '&:nth-of-type(even)': { bgcolor: 'action.hover' } }}>
-                    <TableCell sx={{ width: 40, color: 'text.secondary' }}>{i + 1}</TableCell>
-                    <TableCell>
-                      <Typography fontSize={12} fontWeight={500}>{item.description}</Typography>
-                      {item.details && <Typography fontSize={11} color="text.secondary">{item.details}</Typography>}
-                    </TableCell>
-                    <TableCell sx={{ textAlign: 'center' }}>{item.quantity}</TableCell>
-                    <TableCell sx={{ textAlign: 'right' }}>{fmt(item.unit_price)}</TableCell>
-                    <TableCell sx={{ textAlign: 'right', fontWeight: 600 }}>{fmt(item.amount)}</TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </Paper>
-
-          {/* Summary + Signature */}
-          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 2, alignItems: 'start' }}>
-            {/* Signature */}
-            <Box sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2, p: 2, textAlign: 'center' }}>
-              <Typography fontSize={9} fontWeight={700} color="primary.main" textTransform="uppercase" mb={1}>Authorised Signatory</Typography>
-              {(inv.company?.digital_signature_url || inv.signature_url) && (
-                <Box component="img" src={resolveMediaUrl(inv.company?.digital_signature_url || inv.signature_url)} alt="Signature"
-                  sx={{ maxWidth: 160, maxHeight: 60, mb: 1 }} />
-              )}
-              <Divider />
-              <Typography fontWeight={700} fontSize={12} mt={1}>{inv.company?.authorized_person_name || inv.authorized_person_snapshot}</Typography>
-              <Typography fontSize={11} color="text.secondary">{inv.company?.authorized_person_designation || inv.authorized_designation_snapshot}</Typography>
-            </Box>
-
-            {/* Totals */}
-            <Box>
-              {[
-                ['Subtotal', fmt(inv.subtotal)],
-                ...(Number(inv.discount) > 0 ? [['Discount', `− ${fmt(inv.discount)}`]] : []),
-                ['Taxable Amount', fmt(inv.taxable_amount)],
-                ...(inv.is_igst_applicable
-                  ? [[`IGST (${inv.gst_percent}%)`, fmt(inv.gst_amount)]]
-                  : [
-                      [`CGST (${Number(inv.gst_percent) / 2}%)`, fmt(inv.cgst_amount)],
-                      [`SGST (${Number(inv.gst_percent) / 2}%)`, fmt(inv.sgst_amount)],
-                    ]
-                ),
-              ].map(([label, value]) => (
-                <Box key={label} sx={{ display: 'flex', justifyContent: 'space-between', py: 0.75, px: 1.5, borderBottom: '1px solid', borderColor: 'divider' }}>
-                  <Typography fontSize={12} color="text.secondary">{label}</Typography>
-                  <Typography fontSize={12} fontWeight={500}>{value}</Typography>
+          return (
+            <Box sx={{ p: { xs: 1.5, sm: 3 }, maxWidth: 880, mx: 'auto' }}>
+              <Box sx={{ bgcolor: 'white', border: '1px solid #999', color: '#222' }}>
+                {/* Header */}
+                <Box sx={{ p: 2, borderBottom: '1px solid #999', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', flexWrap: 'wrap', gap: 2 }}>
+                  <Box sx={{ display: 'flex', gap: 2, alignItems: 'flex-start' }}>
+                    {(inv.company?.company_logo_url || inv.company_logo_url) && (
+                      <Box
+                        component="img"
+                        src={resolveMediaUrl(inv.company?.company_logo_url || inv.company_logo_url)}
+                        alt="Logo"
+                        sx={{ maxHeight: 76, maxWidth: 82, objectFit: 'contain' }}
+                      />
+                    )}
+                    <Box>
+                      <Typography fontWeight={800} fontSize={17} textTransform="uppercase">{companyName}</Typography>
+                      {companyAddr && <Typography fontSize={11.5} color="#333" sx={{ whiteSpace: 'pre-line', lineHeight: 1.45 }}>{companyAddr}</Typography>}
+                      {companyGstin && <Typography fontSize={11.5} color="#333">GSTIN {companyGstin}</Typography>}
+                      {companyContact && <Typography fontSize={11.5} color="#333">{companyContact}</Typography>}
+                      {companyEmail && <Typography fontSize={11.5} color="#333">{companyEmail}</Typography>}
+                    </Box>
+                  </Box>
+                  <Typography sx={{ fontFamily: 'Georgia, "Times New Roman", serif', fontSize: 28, fontWeight: 400, lineHeight: 1 }}>
+                    TAX INVOICE
+                  </Typography>
                 </Box>
-              ))}
-              <Box sx={{ display: 'flex', justifyContent: 'space-between', py: 1.2, px: 1.5, bgcolor: 'primary.main', borderRadius: '0 0 8px 8px', color: 'white' }}>
-                <Typography fontWeight={800} fontSize={14}>Grand Total</Typography>
-                <Typography fontWeight={800} fontSize={14}>{fmt(inv.grand_total)}</Typography>
-              </Box>
-              <Typography fontSize={11} color="text.secondary" fontStyle="italic" mt={1} px={1.5}>
-                {inv.amount_in_words}
-              </Typography>
-            </Box>
-          </Box>
 
-          {/* Notes */}
-          {inv.notes && (
-            <Box sx={{ mt: 2, p: 2, bgcolor: 'action.hover', borderRadius: 2 }}>
-              <Typography fontSize={11} fontWeight={600} mb={0.5}>Notes</Typography>
-              <Typography fontSize={11} color="text.secondary" sx={{ whiteSpace: 'pre-line' }}>{inv.notes}</Typography>
+                {/* Meta & Place of Supply */}
+                <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, borderBottom: '1px solid #999' }}>
+                  <Box sx={{ p: 1.5, borderRight: { sm: '1px solid #999' }, borderBottom: { xs: '1px solid #999', sm: 'none' } }}>
+                    {[
+                      ['#', inv.invoice_no],
+                      ['Invoice Date', formattedDate],
+                      ['Terms', inv.terms || (inv.order_reference ? `Order Ref: ${inv.order_reference}` : 'Due on Receipt')],
+                      ['Due Date', formattedDueDate],
+                      ...(inv.order_reference && inv.terms ? [['Order Number', inv.order_reference]] : []),
+                    ].map(([label, val]) => (
+                      <Box key={label} sx={{ display: 'flex', fontSize: 11.5, lineHeight: 1.65 }}>
+                        <Box sx={{ width: 105, color: '#444' }}>{label}</Box>
+                        <Box sx={{ fontWeight: 700, color: '#111' }}>: {val}</Box>
+                      </Box>
+                    ))}
+                  </Box>
+                  <Box sx={{ p: 1.5 }}>
+                    <Box sx={{ display: 'flex', fontSize: 11.5, lineHeight: 1.65 }}>
+                      <Box sx={{ width: 115, color: '#444' }}>Place Of Supply</Box>
+                      <Box sx={{ fontWeight: 700, color: '#111' }}>: {placeOfSupply}</Box>
+                    </Box>
+                  </Box>
+                </Box>
+
+                {/* Bill To / Ship To */}
+                <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', bgcolor: '#f2f4f7', borderBottom: '1px solid #999' }}>
+                  <Typography sx={{ px: 1.5, py: 0.7, fontSize: 11.5, fontWeight: 700, borderRight: '1px solid #999' }}>Bill To</Typography>
+                  <Typography sx={{ px: 1.5, py: 0.7, fontSize: 11.5, fontWeight: 700 }}>Ship To</Typography>
+                </Box>
+                <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, borderBottom: '1px solid #999' }}>
+                  <Box sx={{ p: 1.5, borderRight: { sm: '1px solid #999' }, borderBottom: { xs: '1px solid #999', sm: 'none' } }}>
+                    <Typography fontWeight={700} fontSize={12.5} color="#1a56db" mb={0.3}>{customerName}</Typography>
+                    {customerAddr && <Typography fontSize={11.5} color="#333" sx={{ whiteSpace: 'pre-line', lineHeight: 1.45 }}>{customerAddr}</Typography>}
+                    {customerContact && <Typography fontSize={11.5} color="#333">{customerContact}</Typography>}
+                    {customerGstin && <Typography fontSize={11.5} color="#333">GSTIN {customerGstin}</Typography>}
+                  </Box>
+                  <Box sx={{ p: 1.5 }}>
+                    <Typography fontSize={11.5} color="#333" sx={{ whiteSpace: 'pre-line', lineHeight: 1.45 }}>
+                      {customerAddr || customerName}
+                    </Typography>
+                    {customerGstin && <Typography fontSize={11.5} color="#333">GSTIN {customerGstin}</Typography>}
+                  </Box>
+                </Box>
+
+                {/* Line items */}
+                <Box sx={{ overflowX: 'auto' }}>
+                  <Table size="small" sx={{
+                    '& th, & td': { borderColor: '#999', borderBottom: '1px solid #999', borderRight: '1px solid #999', fontSize: 11.5, py: 0.8, px: 1 },
+                    '& th:last-of-type, & td:last-of-type': { borderRight: 'none' },
+                    '& thead th': { bgcolor: '#f2f4f7', fontWeight: 700, color: '#222' },
+                  }}>
+                    <TableHead>
+                      <TableRow>
+                        <TableCell rowSpan={2} align="center" sx={{ width: 32 }}>#</TableCell>
+                        <TableCell rowSpan={2}>Item &amp; Description</TableCell>
+                        <TableCell rowSpan={2} align="center" sx={{ width: 72 }}>HSN/SAC</TableCell>
+                        <TableCell rowSpan={2} align="right" sx={{ width: 64 }}>Qty</TableCell>
+                        <TableCell rowSpan={2} align="right" sx={{ width: 64 }}>Rate</TableCell>
+                        {isIGST ? (
+                          <TableCell colSpan={2} align="center">IGST</TableCell>
+                        ) : (
+                          <>
+                            <TableCell colSpan={2} align="center">CGST</TableCell>
+                            <TableCell colSpan={2} align="center">SGST</TableCell>
+                          </>
+                        )}
+                        <TableCell rowSpan={2} align="right" sx={{ width: 82 }}>Amount</TableCell>
+                      </TableRow>
+                      <TableRow>
+                        {isIGST ? (
+                          <>
+                            <TableCell align="right" sx={{ width: 44 }}>%</TableCell>
+                            <TableCell align="right" sx={{ width: 64 }}>Amt</TableCell>
+                          </>
+                        ) : (
+                          <>
+                            <TableCell align="right" sx={{ width: 40 }}>%</TableCell>
+                            <TableCell align="right" sx={{ width: 58 }}>Amt</TableCell>
+                            <TableCell align="right" sx={{ width: 40 }}>%</TableCell>
+                            <TableCell align="right" sx={{ width: 58 }}>Amt</TableCell>
+                          </>
+                        )}
+                      </TableRow>
+                    </TableHead>
+                    <TableBody>
+                      {items.map((item, i) => {
+                        const lineAmt = Number(item.amount || 0)
+                        const taxableLine = lineAmt * taxScale
+                        const igstAmt = (taxableLine * gstPct) / 100
+                        const cgstAmt = (taxableLine * halfGst) / 100
+                        const sgstAmt = (taxableLine * halfGst) / 100
+                        return (
+                          <TableRow key={i}>
+                            <TableCell align="center">{i + 1}</TableCell>
+                            <TableCell>
+                              <Typography fontSize={11.5} fontWeight={500}>{item.description}</Typography>
+                              {item.details && <Typography fontSize={11} color="#555">{item.details}</Typography>}
+                            </TableCell>
+                            <TableCell align="center">{item.hsn_sac || '998912'}</TableCell>
+                            <TableCell align="right">{fmtNum(item.quantity)}</TableCell>
+                            <TableCell align="right">{fmtNum(item.unit_price)}</TableCell>
+                            {isIGST ? (
+                              <>
+                                <TableCell align="right">{gstPct}%</TableCell>
+                                <TableCell align="right">{fmtNum(igstAmt)}</TableCell>
+                              </>
+                            ) : (
+                              <>
+                                <TableCell align="right">{halfGst}%</TableCell>
+                                <TableCell align="right">{fmtNum(cgstAmt)}</TableCell>
+                                <TableCell align="right">{halfGst}%</TableCell>
+                                <TableCell align="right">{fmtNum(sgstAmt)}</TableCell>
+                              </>
+                            )}
+                            <TableCell align="right">{fmtNum(lineAmt)}</TableCell>
+                          </TableRow>
+                        )
+                      })}
+                    </TableBody>
+                  </Table>
+                </Box>
+
+                {/* Bottom Split: Words / Notes / Bank | Totals / Signature */}
+                <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '56% 44%' } }}>
+                  <Box sx={{ p: 1.5, borderRight: { sm: '1px solid #999' }, borderBottom: { xs: '1px solid #999', sm: 'none' }, fontSize: 11.5, lineHeight: 1.5 }}>
+                    <Typography fontSize={11.5} color="#444">Total In Words</Typography>
+                    <Typography fontSize={11.5} fontWeight={700} fontStyle="italic" mb={1}>{inv.amount_in_words}</Typography>
+
+                    <Typography fontSize={11.5} color="#444">Notes</Typography>
+                    <Typography fontSize={11.5} mb={1} sx={{ whiteSpace: 'pre-line' }}>{inv.notes || 'Thanks for your business.'}</Typography>
+
+                    {termsText && (
+                      <>
+                        <Typography fontSize={11.5} color="#444">Terms &amp; Conditions</Typography>
+                        <Typography fontSize={11} mb={1} sx={{ whiteSpace: 'pre-line' }}>{termsText}</Typography>
+                      </>
+                    )}
+
+                    {(inv.company?.bank_name || inv.company?.bank_account_number || inv.company?.bank_ifsc) && (
+                      <Box mt={0.5}>
+                        <Typography fontSize={11.5} color="#444">Company Bank Details:</Typography>
+                        <Typography fontSize={11.5}>ACCOUNT NAME : {companyName.toUpperCase()}</Typography>
+                        {inv.company?.bank_name && <Typography fontSize={11.5}>BANK NAME : {inv.company.bank_name}</Typography>}
+                        {inv.company?.bank_account_number && <Typography fontSize={11.5}>A/c Number : {inv.company.bank_account_number}</Typography>}
+                        {inv.company?.bank_ifsc && <Typography fontSize={11.5}>IFSC CODE : {inv.company.bank_ifsc}</Typography>}
+                      </Box>
+                    )}
+                  </Box>
+
+                  <Box sx={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
+                    <Box sx={{ p: 1.5 }}>
+                      {[
+                        { label: 'Sub Total', value: fmtNum(inv.subtotal) },
+                        ...(Number(inv.discount) > 0 ? [{ label: 'Discount', value: `(-) ${fmtNum(inv.discount)}` }] : []),
+                        ...(isIGST
+                          ? [{ label: `IGST (${gstPct}%)`, value: fmtNum(inv.gst_amount) }]
+                          : [
+                              { label: `CGST${halfGst} (${halfGst}%)`, value: fmtNum(inv.cgst_amount) },
+                              { label: `SGST${halfGst} (${halfGst}%)`, value: fmtNum(inv.sgst_amount) },
+                            ]
+                        ),
+                        ...(Number(inv.round_off || 0) !== 0 ? [{ label: 'Round Off', value: fmtNum(inv.round_off || 0) }] : []),
+                        { label: 'Total', value: fmt(inv.grand_total), bold: true },
+                        ...(isPaid
+                          ? [
+                              { label: 'Payment Made', value: `(-) ${fmtNum(inv.grand_total)}`, red: true },
+                              { label: 'Balance Due', value: fmt(0), bold: true },
+                            ]
+                          : [
+                              { label: 'Payment Status', value: (inv.payment_status || 'UNPAID').toUpperCase() },
+                              { label: 'Balance Due', value: fmt(inv.grand_total), bold: true },
+                            ]
+                        ),
+                      ].map((row) => (
+                        <Box key={row.label} sx={{ display: 'flex', justifyContent: 'space-between', py: 0.35, fontSize: row.bold ? 12.5 : 11.5, fontWeight: row.bold ? 700 : 400 }}>
+                          <Typography fontSize="inherit" fontWeight="inherit" color="#444">{row.label}</Typography>
+                          <Typography fontSize="inherit" fontWeight="inherit" color={row.red ? '#dc2626' : '#111'}>{row.value}</Typography>
+                        </Box>
+                      ))}
+                    </Box>
+
+                    <Box sx={{ borderTop: '1px solid #999', p: 1.5, textAlign: 'center' }}>
+                      {(inv.company?.digital_signature_url || inv.signature_url) ? (
+                        <Box
+                          component="img"
+                          src={resolveMediaUrl(inv.company?.digital_signature_url || inv.signature_url)}
+                          alt="Signature"
+                          sx={{ maxWidth: 150, maxHeight: 50, mb: 0.5, objectFit: 'contain' }}
+                        />
+                      ) : (
+                        <Box sx={{ height: 38 }} />
+                      )}
+                      <Typography fontWeight={700} fontSize={11.5}>
+                        {inv.company?.authorized_person_name || inv.authorized_person_snapshot || 'Authorised Signatory'}
+                      </Typography>
+                      {(inv.company?.authorized_person_designation || inv.authorized_designation_snapshot) && (
+                        <Typography fontSize={10.5} color="#666">
+                          {inv.company?.authorized_person_designation || inv.authorized_designation_snapshot}
+                        </Typography>
+                      )}
+                    </Box>
+                  </Box>
+                </Box>
+              </Box>
             </Box>
-          )}
-          {(inv.terms_snapshot || inv.company?.terms_and_conditions) && (
-            <Box sx={{ mt: 1.5, p: 2, bgcolor: '#17212b', borderRadius: 2 }}>
-              <Typography fontSize={10} color="rgba(255,255,255,0.5)">Terms & Conditions</Typography>
-              <Typography fontSize={11} color="rgba(255,255,255,0.75)" sx={{ whiteSpace: 'pre-line', mt: 0.5 }}>
-                {inv.terms_snapshot || inv.company?.terms_and_conditions}
-              </Typography>
-            </Box>
-          )}
-        </Box>
+          )
+        })()}
       </DialogContent>
     </Dialog>
   )
@@ -394,12 +618,54 @@ type PendingOrder = {
   delivery_id: number | null
 }
 
+type CustomerOption = {
+  id: number
+  name: string
+  mobile?: string
+  gst_number?: string
+  billing_address?: string
+  address?: string
+}
+
+type ManualLineItem = {
+  description: string
+  details: string
+  hsn_sac: string
+  quantity: string
+  rate: string
+  discount: string
+  discount_type: 'pct' | 'amt'
+}
+
+const TERMS_OPTIONS = [
+  { label: 'Due on Receipt', days: 0 },
+  { label: 'Net 15', days: 15 },
+  { label: 'Net 30', days: 30 },
+  { label: 'Net 45', days: 45 },
+  { label: 'Net 60', days: 60 },
+]
+
+function addDaysToDate(dateStr: string, days: number): string {
+  if (!dateStr) return ''
+  const d = new Date(dateStr + 'T00:00:00')
+  if (Number.isNaN(d.getTime())) return dateStr
+  d.setDate(d.getDate() + days)
+  return d.toISOString().slice(0, 10)
+}
+
 function GenerateInvoiceDialog({ onClose, onGenerated }: { onClose: () => void; onGenerated: (id: number) => void }) {
   const queryClient = useQueryClient()
   const [tab, setTab] = useState<'manual' | 'orders'>('manual')
   const { data: orders = [], isLoading, error } = useQuery({
     queryKey: ['pending-orders'],
     queryFn: async () => (await api.get<PendingOrder[]>('/invoices/pending-orders/')).data,
+  })
+  const { data: customers = [] } = useQuery({
+    queryKey: ['invoice-customers'],
+    queryFn: async () => {
+      const res = await api.get<{ results?: CustomerOption[] } | CustomerOption[]>('/customers/', { params: { page_size: 200 } })
+      return Array.isArray(res.data) ? res.data : (res.data.results ?? [])
+    },
   })
 
   const [generatingId, setGeneratingId] = useState<number | null>(null)
@@ -411,21 +677,74 @@ function GenerateInvoiceDialog({ onClose, onGenerated }: { onClose: () => void; 
   const [customerContact, setCustomerContact] = useState('')
   const [customerGstin, setCustomerGstin] = useState('')
   const [customerAddress, setCustomerAddress] = useState('')
-  const [invoiceDate, setInvoiceDate] = useState(today)
   const [invoiceNo, setInvoiceNo] = useState('')
   const [orderReference, setOrderReference] = useState('')
-  const [subtotal, setSubtotal] = useState('')
-  const [discount, setDiscount] = useState('0')
-  const [gstPercent, setGstPercent] = useState('18')
+  const [invoiceDate, setInvoiceDate] = useState(today)
+  const [terms, setTerms] = useState('Due on Receipt')
+  const [dueDate, setDueDate] = useState(today)
+  const [subject, setSubject] = useState('')
   const [paymentStatus, setPaymentStatus] = useState<'paid' | 'partial' | 'unpaid'>('paid')
-  const [notes, setNotes] = useState('')
+  const [gstPercent, setGstPercent] = useState('18')
+  const [roundOff, setRoundOff] = useState('0')
+  const [notes, setNotes] = useState('Thanks for your business.')
+  const [items, setItems] = useState<ManualLineItem[]>([
+    { description: '', details: '', hsn_sac: '998912', quantity: '1', rate: '0', discount: '0', discount_type: 'pct' },
+  ])
 
-  const subtotalNum = Math.max(0, Number(subtotal) || 0)
-  const discountNum = Math.max(0, Number(discount) || 0)
+  const updateItem = (idx: number, patch: Partial<ManualLineItem>) => {
+    setItems((prev) => prev.map((row, i) => (i === idx ? { ...row, ...patch } : row)))
+  }
+
+  const addItemRow = () => {
+    setItems((prev) => [
+      ...prev,
+      { description: '', details: '', hsn_sac: '998912', quantity: '1', rate: '0', discount: '0', discount_type: 'pct' },
+    ])
+  }
+
+  const removeItemRow = (idx: number) => {
+    setItems((prev) => (prev.length > 1 ? prev.filter((_, i) => i !== idx) : prev))
+  }
+
+  const computedItems = items.map((row) => {
+    const qty = Math.max(0, Number(row.quantity) || 0)
+    const rate = Math.max(0, Number(row.rate) || 0)
+    const lineGross = qty * rate
+    const rawDisc = Math.max(0, Number(row.discount) || 0)
+    const lineDisc = row.discount_type === 'pct' ? (lineGross * Math.min(rawDisc, 100)) / 100 : Math.min(rawDisc, lineGross)
+    const lineNet = Math.max(0, lineGross - lineDisc)
+    return { ...row, qty, rate, lineGross, lineDisc, lineNet }
+  })
+
+  const subtotalNum = Number(computedItems.reduce((sum, r) => sum + r.lineGross, 0).toFixed(2))
+  const discountNum = Number(computedItems.reduce((sum, r) => sum + r.lineDisc, 0).toFixed(2))
   const gstNum = Math.max(0, Number(gstPercent) || 0)
   const taxableNum = Math.max(0, subtotalNum - discountNum)
   const gstAmountNum = Number(((taxableNum * gstNum) / 100).toFixed(2))
-  const grandTotalNum = Number((taxableNum + gstAmountNum).toFixed(2))
+  const roundOffNum = Number(roundOff) || 0
+  const grandTotalNum = Number((taxableNum + gstAmountNum + roundOffNum).toFixed(2))
+
+  const handleTermsChange = (newTerms: string) => {
+    setTerms(newTerms)
+    const opt = TERMS_OPTIONS.find((t) => t.label === newTerms)
+    if (opt && invoiceDate) {
+      setDueDate(addDaysToDate(invoiceDate, opt.days))
+    }
+  }
+
+  const handleInvoiceDateChange = (newDate: string) => {
+    setInvoiceDate(newDate)
+    const opt = TERMS_OPTIONS.find((t) => t.label === terms)
+    if (opt && newDate) {
+      setDueDate(addDaysToDate(newDate, opt.days))
+    }
+  }
+
+  const handleAutoRoundOff = () => {
+    const rawTotal = taxableNum + gstAmountNum
+    const rounded = Math.round(rawTotal)
+    setRoundOff((rounded - rawTotal).toFixed(2))
+  }
 
   const handleGenerate = async (order: PendingOrder) => {
     setGeneratingId(order.id)
@@ -449,8 +768,8 @@ function GenerateInvoiceDialog({ onClose, onGenerated }: { onClose: () => void; 
       setGenError('Customer name is required.')
       return
     }
-    if (subtotal === '' || Number(subtotal) < 0) {
-      setGenError('Enter a valid subtotal amount.')
+    if (computedItems.every((r) => !r.description.trim() && r.lineGross <= 0)) {
+      setGenError('Add at least one item with a description or rate.')
       return
     }
     if (discountNum > subtotalNum) {
@@ -460,6 +779,17 @@ function GenerateInvoiceDialog({ onClose, onGenerated }: { onClose: () => void; 
     setCreatingManual(true)
     setGenError('')
     try {
+      const serializedItems = computedItems
+        .filter((r) => r.description.trim() || r.lineGross > 0)
+        .map((r) => ({
+          description: r.description.trim() || 'Printing Services',
+          details: r.details.trim(),
+          hsn_sac: r.hsn_sac.trim() || '998912',
+          quantity: r.qty,
+          unit_price: r.rate.toFixed(2),
+          amount: r.lineGross.toFixed(2),
+        }))
+
       const res = await api.post<{ id: number }>('/invoices/', {
         customer_name_snapshot: customerName.trim(),
         customer_contact_snapshot: customerContact.trim(),
@@ -468,11 +798,16 @@ function GenerateInvoiceDialog({ onClose, onGenerated }: { onClose: () => void; 
         invoice_date: invoiceDate || today,
         ...(invoiceNo.trim() ? { invoice_no: invoiceNo.trim() } : {}),
         order_reference: orderReference.trim(),
+        terms,
+        due_date: dueDate || invoiceDate || today,
+        subject: subject.trim(),
         subtotal: subtotalNum.toFixed(2),
         discount: discountNum.toFixed(2),
         gst_percent: gstNum.toFixed(2),
+        round_off: roundOffNum.toFixed(2),
         payment_status: paymentStatus,
         notes: notes.trim(),
+        line_items: serializedItems,
       })
       await queryClient.invalidateQueries({ queryKey: ['invoices'] })
       onGenerated(res.data.id)
@@ -484,9 +819,9 @@ function GenerateInvoiceDialog({ onClose, onGenerated }: { onClose: () => void; 
   }
 
   return (
-    <Dialog open onClose={onClose} maxWidth="md" fullWidth>
+    <Dialog open onClose={onClose} maxWidth="lg" fullWidth>
       <DialogTitle sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', pb: 1 }}>
-        <Typography variant="h6" fontWeight={700}>Generate Invoice</Typography>
+        <Typography variant="h6" fontWeight={700}>New Invoice</Typography>
         <IconButton size="small" onClick={onClose}><CloseRounded /></IconButton>
       </DialogTitle>
       <Box sx={{ borderBottom: 1, borderColor: 'divider', px: 3 }}>
@@ -495,110 +830,301 @@ function GenerateInvoiceDialog({ onClose, onGenerated }: { onClose: () => void; 
           <Tab value="orders" label={`From Pending Orders (${orders.length})`} />
         </Tabs>
       </Box>
-      <DialogContent dividers>
+      <DialogContent dividers sx={{ bgcolor: tab === 'manual' ? '#fafafa' : undefined }}>
         {genError && <Alert severity="error" sx={{ mb: 2 }}>{genError}</Alert>}
         {tab === 'manual' ? (
-          <Box component="form" id="manual-invoice-form" onSubmit={handleCreateManual} sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 2 }}>
-            <TextField
-              label="Customer Name"
-              required
-              size="small"
-              value={customerName}
-              onChange={(e) => setCustomerName(e.target.value)}
-            />
-            <TextField
-              label="Customer Contact"
-              size="small"
-              value={customerContact}
-              onChange={(e) => setCustomerContact(e.target.value)}
-            />
-            <TextField
-              label="Customer GSTIN"
-              size="small"
-              inputProps={{ maxLength: 15 }}
-              value={customerGstin}
-              onChange={(e) => setCustomerGstin(e.target.value)}
-            />
-            <TextField
-              label="Invoice Date"
-              type="date"
-              required
-              size="small"
-              slotProps={{ inputLabel: { shrink: true } }}
-              value={invoiceDate}
-              onChange={(e) => setInvoiceDate(e.target.value)}
-            />
-            <TextField
-              label="Invoice No (optional)"
-              placeholder="Auto-generated if left blank"
-              size="small"
-              value={invoiceNo}
-              onChange={(e) => setInvoiceNo(e.target.value)}
-            />
-            <TextField
-              label="Order / Reference"
-              size="small"
-              value={orderReference}
-              onChange={(e) => setOrderReference(e.target.value)}
-            />
-            <TextField
-              label="Customer Address"
-              size="small"
-              multiline
-              rows={2}
-              sx={{ gridColumn: { sm: '1 / -1' } }}
-              value={customerAddress}
-              onChange={(e) => setCustomerAddress(e.target.value)}
-            />
-            <TextField
-              label="Subtotal (₹)"
-              type="number"
-              required
-              size="small"
-              inputProps={{ min: 0, step: '0.01' }}
-              value={subtotal}
-              onChange={(e) => setSubtotal(e.target.value)}
-            />
-            <TextField
-              label="Discount (₹)"
-              type="number"
-              size="small"
-              inputProps={{ min: 0, step: '0.01' }}
-              value={discount}
-              onChange={(e) => setDiscount(e.target.value)}
-            />
-            <TextField
-              label="GST (%)"
-              type="number"
-              size="small"
-              inputProps={{ min: 0, max: 100, step: '0.01' }}
-              value={gstPercent}
-              onChange={(e) => setGstPercent(e.target.value)}
-            />
-            <TextField
-              select
-              label="Payment Status"
-              size="small"
-              value={paymentStatus}
-              onChange={(e) => setPaymentStatus(e.target.value as 'paid' | 'partial' | 'unpaid')}
-            >
-              <MenuItem value="paid">Paid</MenuItem>
-              <MenuItem value="partial">Partial</MenuItem>
-              <MenuItem value="unpaid">Unpaid</MenuItem>
-            </TextField>
-            <TextField
-              label="Description / Notes"
-              size="small"
-              multiline
-              rows={2}
-              sx={{ gridColumn: { sm: '1 / -1' } }}
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-            />
-            <Box sx={{ gridColumn: { sm: '1 / -1' }, p: 1.5, borderRadius: 1.5, bgcolor: 'action.hover', display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 2 }}>
-              <Typography fontSize={13}>Taxable: <b>{fmt(taxableNum)}</b></Typography>
-              <Typography fontSize={13}>GST ({gstNum}%): <b>{fmt(gstAmountNum)}</b></Typography>
-              <Typography fontSize={14} color="primary.main">Grand Total: <b>{fmt(grandTotalNum)}</b></Typography>
+          <Box component="form" id="manual-invoice-form" onSubmit={handleCreateManual} sx={{ display: 'flex', flexDirection: 'column', gap: 2.5 }}>
+            {/* Top Customer & Invoice Metadata */}
+            <Paper variant="outlined" sx={{ p: 2, borderRadius: 2 }}>
+              <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '1fr 1fr 1fr' }, gap: 2 }}>
+                <Autocomplete
+                  freeSolo
+                  options={customers}
+                  getOptionLabel={(opt) => (typeof opt === 'string' ? opt : opt.name)}
+                  inputValue={customerName}
+                  onInputChange={(_, newValue) => setCustomerName(newValue)}
+                  onChange={(_, selected) => {
+                    if (selected && typeof selected !== 'string') {
+                      setCustomerName(selected.name)
+                      setCustomerContact(selected.mobile || '')
+                      setCustomerGstin(selected.gst_number || '')
+                      setCustomerAddress(selected.billing_address || selected.address || '')
+                    }
+                  }}
+                  sx={{ gridColumn: { md: '1 / 3' } }}
+                  renderInput={(params) => (
+                    <TextField
+                      {...params}
+                      label="Customer Name *"
+                      placeholder="Select or type a customer name"
+                      size="small"
+                      required
+                    />
+                  )}
+                />
+                <TextField
+                  select
+                  label="Payment Status"
+                  size="small"
+                  value={paymentStatus}
+                  onChange={(e) => setPaymentStatus(e.target.value as 'paid' | 'partial' | 'unpaid')}
+                >
+                  <MenuItem value="paid">Paid</MenuItem>
+                  <MenuItem value="partial">Partial</MenuItem>
+                  <MenuItem value="unpaid">Unpaid</MenuItem>
+                </TextField>
+
+                <TextField
+                  label="Invoice#"
+                  placeholder="Auto-generated if blank"
+                  size="small"
+                  value={invoiceNo}
+                  onChange={(e) => setInvoiceNo(e.target.value)}
+                />
+                <TextField
+                  label="Order Number"
+                  size="small"
+                  value={orderReference}
+                  onChange={(e) => setOrderReference(e.target.value)}
+                />
+                <TextField
+                  label="Customer GSTIN"
+                  size="small"
+                  inputProps={{ maxLength: 15 }}
+                  value={customerGstin}
+                  onChange={(e) => setCustomerGstin(e.target.value)}
+                />
+
+                <TextField
+                  label="Invoice Date *"
+                  type="date"
+                  required
+                  size="small"
+                  slotProps={{ inputLabel: { shrink: true } }}
+                  value={invoiceDate}
+                  onChange={(e) => handleInvoiceDateChange(e.target.value)}
+                />
+                <TextField
+                  select
+                  label="Terms"
+                  size="small"
+                  value={terms}
+                  onChange={(e) => handleTermsChange(e.target.value)}
+                >
+                  {TERMS_OPTIONS.map((t) => (
+                    <MenuItem key={t.label} value={t.label}>{t.label}</MenuItem>
+                  ))}
+                </TextField>
+                <TextField
+                  label="Due Date"
+                  type="date"
+                  size="small"
+                  slotProps={{ inputLabel: { shrink: true } }}
+                  value={dueDate}
+                  onChange={(e) => setDueDate(e.target.value)}
+                />
+
+                <TextField
+                  label="Subject"
+                  placeholder="Let your customer know what this Invoice is for"
+                  size="small"
+                  sx={{ gridColumn: { md: '1 / 3' } }}
+                  value={subject}
+                  onChange={(e) => setSubject(e.target.value)}
+                />
+                <TextField
+                  label="Customer Contact"
+                  size="small"
+                  value={customerContact}
+                  onChange={(e) => setCustomerContact(e.target.value)}
+                />
+
+                <TextField
+                  label="Billing / Shipping Address"
+                  size="small"
+                  multiline
+                  rows={2}
+                  sx={{ gridColumn: { md: '1 / -1' } }}
+                  value={customerAddress}
+                  onChange={(e) => setCustomerAddress(e.target.value)}
+                />
+              </Box>
+            </Paper>
+
+            {/* Item Table */}
+            <Paper variant="outlined" sx={{ borderRadius: 2, overflow: 'hidden' }}>
+              <Box sx={{ px: 2, py: 1.25, bgcolor: '#f4f5f7', borderBottom: 1, borderColor: 'divider', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <Typography fontWeight={700} fontSize={14}>Item Table</Typography>
+                <TextField
+                  select
+                  label="GST Rate"
+                  size="small"
+                  value={gstPercent}
+                  onChange={(e) => setGstPercent(e.target.value)}
+                  sx={{ width: 140, bgcolor: 'white' }}
+                >
+                  {['0', '5', '12', '18', '28'].map((rate) => (
+                    <MenuItem key={rate} value={rate}>GST {rate}%</MenuItem>
+                  ))}
+                </TextField>
+              </Box>
+              <Box sx={{ overflowX: 'auto' }}>
+                <Table size="small">
+                  <TableHead>
+                    <TableRow sx={{ bgcolor: '#fafafa' }}>
+                      <TableCell sx={{ fontWeight: 700, fontSize: 11, minWidth: 220 }}>ITEM DETAILS</TableCell>
+                      <TableCell sx={{ fontWeight: 700, fontSize: 11, width: 105 }}>HSN/SAC</TableCell>
+                      <TableCell align="right" sx={{ fontWeight: 700, fontSize: 11, width: 95 }}>QUANTITY</TableCell>
+                      <TableCell align="right" sx={{ fontWeight: 700, fontSize: 11, width: 110 }}>RATE (₹)</TableCell>
+                      <TableCell align="right" sx={{ fontWeight: 700, fontSize: 11, width: 135 }}>DISCOUNT</TableCell>
+                      <TableCell align="right" sx={{ fontWeight: 700, fontSize: 11, width: 110 }}>AMOUNT (₹)</TableCell>
+                      <TableCell sx={{ width: 42 }} />
+                    </TableRow>
+                  </TableHead>
+                  <TableBody>
+                    {computedItems.map((row, idx) => (
+                      <TableRow key={idx} sx={{ '& td': { verticalAlign: 'top', py: 1 } }}>
+                        <TableCell>
+                          <TextField
+                            fullWidth
+                            size="small"
+                            placeholder="Item name or description"
+                            value={row.description}
+                            onChange={(e) => updateItem(idx, { description: e.target.value })}
+                            sx={{ mb: 0.75 }}
+                          />
+                          <TextField
+                            fullWidth
+                            size="small"
+                            placeholder="Additional details (optional)"
+                            value={row.details}
+                            onChange={(e) => updateItem(idx, { details: e.target.value })}
+                          />
+                        </TableCell>
+                        <TableCell>
+                          <TextField
+                            size="small"
+                            value={row.hsn_sac}
+                            onChange={(e) => updateItem(idx, { hsn_sac: e.target.value })}
+                          />
+                        </TableCell>
+                        <TableCell>
+                          <TextField
+                            size="small"
+                            type="number"
+                            inputProps={{ min: 0, step: '0.01', style: { textAlign: 'right' } }}
+                            value={row.quantity}
+                            onChange={(e) => updateItem(idx, { quantity: e.target.value })}
+                          />
+                        </TableCell>
+                        <TableCell>
+                          <TextField
+                            size="small"
+                            type="number"
+                            inputProps={{ min: 0, step: '0.01', style: { textAlign: 'right' } }}
+                            value={row.rate}
+                            onChange={(e) => updateItem(idx, { rate: e.target.value })}
+                          />
+                        </TableCell>
+                        <TableCell>
+                          <Box sx={{ display: 'flex', gap: 0.5 }}>
+                            <TextField
+                              size="small"
+                              type="number"
+                              inputProps={{ min: 0, step: '0.01', style: { textAlign: 'right' } }}
+                              value={row.discount}
+                              onChange={(e) => updateItem(idx, { discount: e.target.value })}
+                              sx={{ flex: 1 }}
+                            />
+                            <TextField
+                              select
+                              size="small"
+                              value={row.discount_type}
+                              onChange={(e) => updateItem(idx, { discount_type: e.target.value as 'pct' | 'amt' })}
+                              sx={{ width: 56 }}
+                            >
+                              <MenuItem value="pct">%</MenuItem>
+                              <MenuItem value="amt">₹</MenuItem>
+                            </TextField>
+                          </Box>
+                        </TableCell>
+                        <TableCell align="right" sx={{ pt: 2, fontWeight: 700, fontSize: 13 }}>
+                          {fmtNum(row.lineNet)}
+                        </TableCell>
+                        <TableCell align="center" sx={{ pt: 1.5 }}>
+                          <IconButton
+                            size="small"
+                            color="error"
+                            disabled={items.length <= 1}
+                            onClick={() => removeItemRow(idx)}
+                          >
+                            <DeleteOutlineRounded fontSize="small" />
+                          </IconButton>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </Box>
+              <Box sx={{ p: 1.5, borderTop: 1, borderColor: 'divider', bgcolor: '#fafafa' }}>
+                <Button size="small" variant="outlined" startIcon={<AddRounded />} onClick={addItemRow}>
+                  Add New Row
+                </Button>
+              </Box>
+            </Paper>
+
+            {/* Bottom Split: Customer Notes | Summary */}
+            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '1fr 380px' }, gap: 2.5, alignItems: 'start' }}>
+              <Paper variant="outlined" sx={{ p: 2, borderRadius: 2 }}>
+                <TextField
+                  label="Customer Notes"
+                  fullWidth
+                  size="small"
+                  multiline
+                  rows={3}
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  helperText="Will be displayed on the invoice"
+                />
+              </Paper>
+
+              <Paper variant="outlined" sx={{ p: 2, borderRadius: 2, bgcolor: '#f8f9fb' }}>
+                <Box sx={{ display: 'flex', justifyContent: 'space-between', py: 0.75, fontSize: 13 }}>
+                  <Typography fontSize={13} color="text.secondary">Sub Total</Typography>
+                  <Typography fontSize={13} fontWeight={600}>{fmtNum(subtotalNum)}</Typography>
+                </Box>
+                {discountNum > 0 && (
+                  <Box sx={{ display: 'flex', justifyContent: 'space-between', py: 0.75, fontSize: 13 }}>
+                    <Typography fontSize={13} color="text.secondary">Discount</Typography>
+                    <Typography fontSize={13} color="error.main">(-) {fmtNum(discountNum)}</Typography>
+                  </Box>
+                )}
+                <Box sx={{ display: 'flex', justifyContent: 'space-between', py: 0.75, fontSize: 13 }}>
+                  <Typography fontSize={13} color="text.secondary">GST ({gstNum}%)</Typography>
+                  <Typography fontSize={13} fontWeight={500}>{fmtNum(gstAmountNum)}</Typography>
+                </Box>
+                <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', py: 0.75, gap: 1 }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                    <Typography fontSize={13} color="text.secondary">Round off</Typography>
+                    <Button size="small" variant="text" onClick={handleAutoRoundOff} sx={{ minWidth: 0, px: 0.75, py: 0, fontSize: 11 }}>
+                      Auto
+                    </Button>
+                  </Box>
+                  <TextField
+                    size="small"
+                    type="number"
+                    inputProps={{ step: '0.01', style: { textAlign: 'right', padding: '4px 8px' } }}
+                    value={roundOff}
+                    onChange={(e) => setRoundOff(e.target.value)}
+                    sx={{ width: 96, bgcolor: 'white' }}
+                  />
+                </Box>
+                <Divider sx={{ my: 1 }} />
+                <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', pt: 0.5 }}>
+                  <Typography fontSize={15} fontWeight={800}>Total ( ₹ )</Typography>
+                  <Typography fontSize={16} fontWeight={800} color="primary.main">{fmt(grandTotalNum)}</Typography>
+                </Box>
+              </Paper>
             </Box>
           </Box>
         ) : (
@@ -674,6 +1200,8 @@ export function InvoiceManagementPage() {
   const [previewId, setPreviewId] = useState<number | null>(null)
   const [generateOpen, setGenerateOpen] = useState(false)
   const [showFilters, setShowFilters] = useState(false)
+  const [exportingExcel, setExportingExcel] = useState(false)
+  const [exportError, setExportError] = useState('')
 
   const params: Record<string, string | number> = { page, page_size: PAGE_SIZE }
   if (search) params.search = search
@@ -700,7 +1228,142 @@ export function InvoiceManagementPage() {
     ? allInvoices.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE)
     : allInvoices
 
-  const activeFilters = [paymentStatus, deliveryStatus, dateFrom, dateTo].filter(Boolean).length
+  const activeFilters = [paymentStatus, deliveryStatus].filter(Boolean).length
+
+  const handleExportGstExcel = async () => {
+    setExportingExcel(true)
+    setExportError('')
+    try {
+      const collected: Invoice[] = []
+      let currentPage = 1
+      let hasMore = true
+      while (hasMore) {
+        const exportParams: Record<string, string | number> = { page: currentPage, page_size: 200 }
+        if (search) exportParams.search = search
+        if (paymentStatus) exportParams.payment_status = paymentStatus
+        if (deliveryStatus) exportParams.delivery_status = deliveryStatus
+        if (dateFrom) exportParams.date_from = dateFrom
+        if (dateTo) exportParams.date_to = dateTo
+
+        const res = await api.get<Invoice[] | { results: Invoice[]; count: number; next: string | null }>('/invoices/', { params: exportParams })
+        const data = res.data
+        if (Array.isArray(data)) {
+          collected.push(...data)
+          hasMore = false
+        } else {
+          collected.push(...(data?.results ?? []))
+          hasMore = Boolean(data?.next)
+          currentPage += 1
+        }
+      }
+
+      if (collected.length === 0) {
+        setExportError('No invoices found for the selected date range and filters.')
+        return
+      }
+
+      let totSubtotal = 0
+      let totDiscount = 0
+      let totTaxable = 0
+      let totCgst = 0
+      let totSgst = 0
+      let totIgst = 0
+      let totGst = 0
+      let totRoundOff = 0
+      let totGrand = 0
+
+      const rows = collected.map((inv) => {
+        const subtotal = Number(inv.subtotal || 0)
+        const discount = Number(inv.discount || 0)
+        const taxable = Number(inv.taxable_amount || 0)
+        const gstAmt = Number(inv.gst_amount || 0)
+        const cgst = inv.is_igst_applicable ? 0 : Number(inv.cgst_amount || 0)
+        const sgst = inv.is_igst_applicable ? 0 : Number(inv.sgst_amount || 0)
+        const igst = inv.is_igst_applicable ? gstAmt : 0
+        const roundOff = Number(inv.round_off || 0)
+        const grand = Number(inv.grand_total || 0)
+
+        totSubtotal += subtotal
+        totDiscount += discount
+        totTaxable += taxable
+        totCgst += cgst
+        totSgst += sgst
+        totIgst += igst
+        totGst += gstAmt
+        totRoundOff += roundOff
+        totGrand += grand
+
+        const custGstin = inv.customer_gstin_snapshot || ''
+        return {
+          invoice_no: inv.invoice_no,
+          invoice_date: formatInvoiceDate(inv.invoice_date),
+          customer_name: inv.customer_name_snapshot || inv.customer_name || '—',
+          customer_gstin: custGstin || 'Unregistered',
+          supply_type: custGstin ? 'B2B' : 'B2C',
+          place_of_supply: getPlaceOfSupply(custGstin, inv.company_gstin_snapshot),
+          order_ref: inv.order_reference || '—',
+          subtotal: Number(subtotal.toFixed(2)),
+          discount: Number(discount.toFixed(2)),
+          taxable_value: Number(taxable.toFixed(2)),
+          gst_rate: Number(inv.gst_percent || 0),
+          cgst: Number(cgst.toFixed(2)),
+          sgst: Number(sgst.toFixed(2)),
+          igst: Number(igst.toFixed(2)),
+          total_tax: Number(gstAmt.toFixed(2)),
+          round_off: Number(roundOff.toFixed(2)),
+          grand_total: Number(grand.toFixed(2)),
+          payment_status: (inv.payment_status || '').toUpperCase(),
+        }
+      })
+
+      const periodText = dateFrom || dateTo
+        ? `${dateFrom ? formatInvoiceDate(dateFrom) : 'Start'} to ${dateTo ? formatInvoiceDate(dateTo) : 'Today'}`
+        : 'All Dates'
+
+      exportReportToExcel({
+        title: 'GST Sales Register (Tax Invoices)',
+        subtitle: `Total Invoices: ${collected.length}`,
+        periodText,
+        filenamePrefix: `GST_Invoices_${dateFrom || 'all'}_to_${dateTo || 'all'}`,
+        columns: [
+          { header: 'Invoice No', key: 'invoice_no' },
+          { header: 'Invoice Date', key: 'invoice_date' },
+          { header: 'Customer Name', key: 'customer_name' },
+          { header: 'Customer GSTIN', key: 'customer_gstin' },
+          { header: 'Supply Type', key: 'supply_type' },
+          { header: 'Place of Supply', key: 'place_of_supply' },
+          { header: 'Order Ref', key: 'order_ref' },
+          { header: 'Subtotal (₹)', key: 'subtotal' },
+          { header: 'Discount (₹)', key: 'discount' },
+          { header: 'Taxable Value (₹)', key: 'taxable_value' },
+          { header: 'GST %', key: 'gst_rate' },
+          { header: 'CGST (₹)', key: 'cgst' },
+          { header: 'SGST (₹)', key: 'sgst' },
+          { header: 'IGST (₹)', key: 'igst' },
+          { header: 'Total Tax (₹)', key: 'total_tax' },
+          { header: 'Round Off (₹)', key: 'round_off' },
+          { header: 'Invoice Value (₹)', key: 'grand_total' },
+          { header: 'Payment Status', key: 'payment_status' },
+        ],
+        rows,
+        summaryRow: {
+          subtotal: Number(totSubtotal.toFixed(2)),
+          discount: Number(totDiscount.toFixed(2)),
+          taxable_value: Number(totTaxable.toFixed(2)),
+          cgst: Number(totCgst.toFixed(2)),
+          sgst: Number(totSgst.toFixed(2)),
+          igst: Number(totIgst.toFixed(2)),
+          total_tax: Number(totGst.toFixed(2)),
+          round_off: Number(totRoundOff.toFixed(2)),
+          grand_total: Number(totGrand.toFixed(2)),
+        },
+      })
+    } catch (err) {
+      setExportError(apiError(err))
+    } finally {
+      setExportingExcel(false)
+    }
+  }
 
   return (
     <Box>
@@ -736,14 +1399,35 @@ export function InvoiceManagementPage() {
       </Box>
 
       {/* Toolbar */}
-      <Box sx={{ display: 'flex', gap: 1.5, mb: 2, flexWrap: 'wrap' }}>
+      <Box sx={{ display: 'flex', gap: 1.5, mb: 2, flexWrap: 'wrap', alignItems: 'center' }}>
         <TextField
           size="small" placeholder="Search invoices, orders, customers…"
           value={search} onChange={e => { setSearch(e.target.value); setPage(1) }}
-          sx={{ minWidth: 280 }}
+          sx={{ minWidth: 260, flex: { sm: '1 1 260px', md: '0 1 280px' } }}
           slotProps={{ input: { startAdornment: <InputAdornment position="start"><SearchRounded fontSize="small" /></InputAdornment> } }}
         />
-        <Tooltip title="Filters">
+        <TextField
+          label="From Date"
+          type="date"
+          size="small"
+          value={dateFrom}
+          onChange={e => { setDateFrom(e.target.value); setPage(1) }}
+          slotProps={{ inputLabel: { shrink: true } }}
+        />
+        <TextField
+          label="To Date"
+          type="date"
+          size="small"
+          value={dateTo}
+          onChange={e => { setDateTo(e.target.value); setPage(1) }}
+          slotProps={{ inputLabel: { shrink: true } }}
+        />
+        {(dateFrom || dateTo) && (
+          <Button size="small" variant="text" onClick={() => { setDateFrom(''); setDateTo(''); setPage(1) }}>
+            Clear Dates
+          </Button>
+        )}
+        <Tooltip title="More Filters (Payment / Delivery)">
           <IconButton
             onClick={() => setShowFilters(v => !v)}
             sx={{ border: '1px solid', borderColor: activeFilters ? 'primary.main' : 'divider', borderRadius: 1.5 }}
@@ -753,6 +1437,16 @@ export function InvoiceManagementPage() {
             </Badge>
           </IconButton>
         </Tooltip>
+        <Button
+          variant="outlined"
+          color="success"
+          startIcon={exportingExcel ? <CircularProgress size={16} color="inherit" /> : <TableViewRounded />}
+          onClick={handleExportGstExcel}
+          disabled={exportingExcel}
+          sx={{ ml: { md: 'auto' }, textTransform: 'none', fontWeight: 700, borderRadius: 1.5 }}
+        >
+          {exportingExcel ? 'Exporting…' : 'Download Excel (GST)'}
+        </Button>
       </Box>
 
       {/* Filters panel */}
@@ -771,11 +1465,11 @@ export function InvoiceManagementPage() {
             <MenuItem value="ready">Ready</MenuItem>
             <MenuItem value="pending">Pending</MenuItem>
           </TextField>
-          <TextField label="From Date" type="date" size="small" value={dateFrom} onChange={e => { setDateFrom(e.target.value); setPage(1) }} slotProps={{ inputLabel: { shrink: true } }} />
-          <TextField label="To Date" type="date" size="small" value={dateTo} onChange={e => { setDateTo(e.target.value); setPage(1) }} slotProps={{ inputLabel: { shrink: true } }} />
-          <Button variant="text" onClick={() => { setPaymentStatus(''); setDeliveryStatus(''); setDateFrom(''); setDateTo(''); setPage(1) }}>Clear</Button>
+          <Button variant="text" onClick={() => { setPaymentStatus(''); setDeliveryStatus(''); setDateFrom(''); setDateTo(''); setPage(1) }}>Clear All</Button>
         </Box>
       )}
+
+      {exportError && <Alert severity="warning" sx={{ mb: 2 }} onClose={() => setExportError('')}>{exportError}</Alert>}
 
       {/* Table */}
       {query.isError && <Alert severity="error">{apiError(query.error)}</Alert>}

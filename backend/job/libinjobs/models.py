@@ -768,10 +768,16 @@ class Invoice(TimeStampedModel):
     customer_address_snapshot = models.TextField(blank=True)
     customer_gstin_snapshot = models.CharField(max_length=15, blank=True)
     customer_contact_snapshot = models.CharField(max_length=30, blank=True)
-    # Order reference
+    # Order reference & invoice metadata
     order_reference = models.CharField(max_length=100, blank=True)
-    # Discount
+    terms = models.CharField(max_length=100, blank=True, default='Due on Receipt')
+    due_date = models.DateField(null=True, blank=True)
+    subject = models.CharField(max_length=255, blank=True)
+    # Discount & round off
     discount = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    round_off = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    # Optional itemized lines for manual invoices
+    line_items = models.JSONField(default=list, blank=True)
 
     class Meta:
         ordering = ('-invoice_date', '-id')
@@ -810,7 +816,8 @@ class Invoice(TimeStampedModel):
 
     @property
     def grand_total(self):
-        return self.taxable_amount + self.gst_amount
+        from decimal import Decimal
+        return self.taxable_amount + self.gst_amount + Decimal(str(self.round_off or 0))
 
     @property
     def is_igst_applicable(self):
