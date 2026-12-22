@@ -384,7 +384,14 @@ def validate_job_finance(attrs, instance=None, *, vendor=False, allow_vendor_adv
     return attrs
 
 
+def validate_preview_image_file(image):
+    if image and image.size > 10 * 1024 * 1024:
+        raise serializers.ValidationError('Preview image must be 10 MB or smaller.')
+    return image
+
+
 class InJobSerializer(serializers.ModelSerializer):
+    preview_image = serializers.ImageField(required=False, allow_null=True)
     balance = serializers.DecimalField(max_digits=14, decimal_places=2, read_only=True)
     profit = serializers.DecimalField(max_digits=14, decimal_places=2, read_only=True)
     assigned_staff_display = serializers.SerializerMethodField()
@@ -473,6 +480,9 @@ class InJobSerializer(serializers.ModelSerializer):
             'job_type': {'required': False, 'allow_blank': True},
         }
 
+    def validate_preview_image(self, image):
+        return validate_preview_image_file(image)
+
     def to_internal_value(self, data):
         data = data.copy() if hasattr(data, 'copy') else dict(data)
         if data.get('wastage_operator') == 'machine':
@@ -480,6 +490,8 @@ class InJobSerializer(serializers.ModelSerializer):
             data['wastage_operator'] = None
         if data.get('delivery_time') == '':
             data['delivery_time'] = None
+        if data.get('preview_image') == '':
+            data['preview_image'] = None
         return super().to_internal_value(data)
 
     def validate(self, attrs):
@@ -687,6 +699,7 @@ class InJobSerializer(serializers.ModelSerializer):
 
 
 class OutJobSerializer(serializers.ModelSerializer):
+    preview_image = serializers.ImageField(required=False, allow_null=True)
     supplier = serializers.PrimaryKeyRelatedField(queryset=Supplier.objects.filter(is_active=True), required=False, allow_null=True)
     vendor_contact = serializers.SerializerMethodField()
     balance = serializers.DecimalField(max_digits=14, decimal_places=2, read_only=True)
@@ -764,10 +777,15 @@ class OutJobSerializer(serializers.ModelSerializer):
             'branch',
         )
 
+    def validate_preview_image(self, image):
+        return validate_preview_image_file(image)
+
     def to_internal_value(self, data):
         data = data.copy() if hasattr(data, 'copy') else dict(data)
         if data.get('delivery_time') == '':
             data['delivery_time'] = None
+        if data.get('preview_image') == '':
+            data['preview_image'] = None
         return super().to_internal_value(data)
 
     def validate(self, attrs):
@@ -1098,13 +1116,23 @@ class PipelineToOutJobSerializer(serializers.Serializer):
 
 class DeliverySerializer(serializers.ModelSerializer):
     job_number = serializers.SerializerMethodField()
+    preview_image = serializers.SerializerMethodField()
     job_type = serializers.SerializerMethodField()
     job_value = serializers.SerializerMethodField()
+    job_details = serializers.SerializerMethodField()
     invoice_id = serializers.SerializerMethodField()
     invoice_no = serializers.SerializerMethodField()
 
     def get_job_number(self, obj):
         return obj.job.job_number if obj.job else ''
+
+    def get_preview_image(self, obj):
+        job = obj.job
+        if not job or not getattr(job, 'preview_image', None):
+            return None
+        url = job.preview_image.url
+        request = self.context.get('request')
+        return request.build_absolute_uri(url) if request else url
 
     def get_job_type(self, obj):
         if not obj.job:
@@ -1115,6 +1143,39 @@ class DeliverySerializer(serializers.ModelSerializer):
         if not obj.job:
             return Decimal('0.00')
         return getattr(obj.job, 'total_amount', Decimal('0.00')) or Decimal('0.00')
+
+    def get_job_details(self, obj):
+        job = obj.job
+        if not job:
+            return None
+        is_in = bool(obj.in_job_id)
+        details = {
+            'kind': 'In Job' if is_in else 'Out Job',
+            'job_number': job.job_number,
+            'customer_name': job.customer_name,
+            'contact_number': job.contact_number or '',
+            'job_type': job.job_type,
+            'quantity': job.quantity,
+            'remarks': job.remarks or '',
+        }
+        if is_in:
+            details['status'] = f'Printing: {job.get_printing_status_display()} · Finishing: {job.get_finishing_status_display()}'
+            details['designer'] = (job.designer.get_full_name() or job.designer.username) if job.designer_id else ''
+        else:
+            details['status'] = job.get_status_display()
+            details['vendor'] = job.vendor or ''
+        request = self.context.get('request')
+        can_see_finance = bool(
+            request and (
+                request.user.is_superuser
+                or getattr(getattr(request.user, 'libin_profile', None), 'show_payment_details', False)
+            )
+        )
+        if can_see_finance:
+            details['total_amount'] = float(job.total_amount or 0)
+            details['advance'] = float(job.advance or 0)
+            details['balance'] = float(job.balance or 0)
+        return details
 
     def get_invoice_id(self, delivery):
         job = delivery.in_job or delivery.out_job
@@ -1154,11 +1215,7 @@ class DeliverySerializer(serializers.ModelSerializer):
                 and job.finishing_status == InJob.ProductionStatus.COMPLETED
                 if isinstance(job, InJob) else job.status == OutJob.Status.COMPLETED
             )
-            paid = (
-                (job.total_amount > 0 and job.advance >= job.total_amount)
-                if isinstance(job, InJob)
-                else (job.total_amount == 0 or job.advance >= job.total_amount)
-            )
+            paid = job.total_amount > 0 and job.advance >= job.total_amount
             if not complete:
                 raise serializers.ValidationError({'status': 'Production must be complete before releasing a delivery.'})
             if not paid:
@@ -1238,6 +1295,17 @@ class WastageRecordSerializer(serializers.ModelSerializer):
         model = WastageRecord
         fields = '__all__'
         read_only_fields = ('recorded_by', 'branch', 'created_at', 'updated_at')
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if not data.get('designer_name') and instance.in_job and instance.in_job.designer:
+            data['designer_name'] = instance.in_job.designer.get_full_name() or instance.in_job.designer.username
+        if not data.get('printer_name') and instance.in_job:
+            if instance.in_job.printing_operator:
+                data['printer_name'] = instance.in_job.printing_operator.get_full_name() or instance.in_job.printing_operator.username
+            elif instance.in_job.printer:
+                data['printer_name'] = instance.in_job.printer.name
+        return data
 
     def get_recorded_by_display(self, obj):
         if obj.recorded_by:

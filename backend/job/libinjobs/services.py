@@ -338,11 +338,7 @@ def handoff_completed_job_to_delivery(job, user):
     else:
         raise TypeError('Delivery handoff requires an in job or out job.')
 
-    unpaid = (
-        (job.total_amount <= 0 or job.advance < job.total_amount)
-        if isinstance(job, InJob)
-        else (job.total_amount > 0 and job.advance < job.total_amount)
-    )
+    unpaid = job.total_amount <= 0 or job.advance < job.total_amount
     if unpaid:
         delivery = Delivery.objects.filter(**lookup).first()
         if delivery and delivery.status == Delivery.Status.READY:

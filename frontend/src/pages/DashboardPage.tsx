@@ -111,7 +111,10 @@ export function DashboardPage() {
     },
   ] as const
 
-  const pieData = (data.stages_breakdown || []).filter((s) => s.value > 0)
+  const piePalette = ['#facc15', '#f97316', '#38bdf8', '#fbbf24', '#fb923c', '#0ea5e9']
+  const pieData = (data.stages_breakdown || [])
+    .filter((s) => s.value > 0)
+    .map((item, idx) => ({ ...item, color: piePalette[idx % piePalette.length] }))
 
   return (
     <>
@@ -297,8 +300,8 @@ export function DashboardPage() {
                   dataset={data.trend_days || []}
                   xAxis={[{ scaleType: 'band', dataKey: 'label' }]}
                   series={[
-                    { dataKey: 'in_jobs', label: 'In-House Jobs', color: '#167d89' },
-                    { dataKey: 'out_jobs', label: 'Outsourced Jobs', color: '#3b82f6' },
+                    { dataKey: 'in_jobs', label: 'In-House Jobs', color: '#38bdf8' },
+                    { dataKey: 'out_jobs', label: 'Outsourced Jobs', color: '#f97316' },
                   ]}
                   height={280}
                   borderRadius={6}
@@ -311,13 +314,13 @@ export function DashboardPage() {
                     {
                       dataKey: 'revenue',
                       label: 'Order Value (₹)',
-                      color: '#2f8f63',
+                      color: '#facc15',
                       valueFormatter: (v) => formatINR(v || 0),
                     },
                     {
                       dataKey: 'collected',
                       label: 'Cash Receipts (₹)',
-                      color: '#167d89',
+                      color: '#38bdf8',
                       valueFormatter: (v) => formatINR(v || 0),
                     },
                   ]}
@@ -346,6 +349,7 @@ export function DashboardPage() {
             <Box sx={{ p: 1, display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: 280 }}>
               {pieData.length > 0 ? (
                 <PieChart
+                  colors={piePalette}
                   series={[
                     {
                       data: pieData,

@@ -28,7 +28,8 @@ import SwapHorizRounded from '@mui/icons-material/SwapHorizRounded'
 import HourglassTopRounded from '@mui/icons-material/HourglassTopRounded'
 import CheckCircleOutlineRounded from '@mui/icons-material/CheckCircleOutlineRounded'
 import ReceiptLongRounded from '@mui/icons-material/ReceiptLongRounded'
-import { api, apiError } from '../api/client'
+import ImageNotSupportedOutlined from '@mui/icons-material/ImageNotSupportedOutlined'
+import { api, apiError, buildRequestBody, resolveMediaUrl } from '../api/client'
 import { resources } from '../config/resources'
 import type { ApiRecord, ColumnConfig, FieldConfig } from '../types'
 import { PageHeader } from '../components/PageHeader'
@@ -36,6 +37,7 @@ import { RecordDialog } from '../components/RecordDialog'
 import { ConvertToInJobDialog } from '../components/ConvertToInJobDialog'
 import { OutJobForm } from '../components/OutJobForm'
 import { RecordPaymentDialog } from '../components/RecordPaymentDialog'
+import { ImagePreviewDialog } from '../components/ImagePreviewDialog'
 import { InvoicePreviewDialog } from './InvoiceManagementPage'
 import { useAuth } from '../auth/AuthContext'
 import { FinanceSummary } from '../components/FinanceSummary'
@@ -114,7 +116,77 @@ const outJobPaymentBadgeColors: Record<string, { bg: string; color: string; labe
   unpaid: { bg: '#ef4444', color: '#fff', label: 'Pending' },
 }
 
-function CellValue({ value, column }: { value: unknown; column: ColumnConfig }) {
+function PreviewThumbnail({
+  value,
+  title,
+  onPreview,
+}: {
+  value: unknown
+  title?: string
+  onPreview?: (src: string, title?: string) => void
+}) {
+  const src = typeof value === 'string' && value.trim() ? resolveMediaUrl(value) : ''
+  if (!src) {
+    return (
+      <Tooltip title="No preview image">
+        <Box
+          sx={{
+            width: 40,
+            height: 40,
+            borderRadius: 1.5,
+            border: '1px dashed #cbd5e1',
+            bgcolor: '#f8fafc',
+            color: '#94a3b8',
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+        >
+          <ImageNotSupportedOutlined sx={{ fontSize: 18 }} />
+        </Box>
+      </Tooltip>
+    )
+  }
+  return (
+    <Tooltip title="Click to view full image">
+      <Box
+        component="img"
+        src={src}
+        alt={title || 'Preview'}
+        onClick={(event: React.MouseEvent) => {
+          event.stopPropagation()
+          onPreview?.(src, title)
+        }}
+        sx={{
+          width: 40,
+          height: 40,
+          borderRadius: 1.5,
+          objectFit: 'cover',
+          display: 'block',
+          cursor: 'pointer',
+          border: '1px solid #cbd5e1',
+          transition: 'transform 0.15s ease, box-shadow 0.15s ease',
+          '&:hover': { transform: 'scale(1.06)', boxShadow: '0 2px 8px rgba(15, 23, 42, 0.18)' },
+        }}
+      />
+    </Tooltip>
+  )
+}
+
+function CellValue({
+  value,
+  column,
+  rowTitle,
+  onPreviewImage,
+}: {
+  value: unknown
+  column: ColumnConfig
+  rowTitle?: string
+  onPreviewImage?: (src: string, title?: string) => void
+}) {
+  if (column.kind === 'image') {
+    return <PreviewThumbnail value={value} title={rowTitle} onPreview={onPreviewImage} />
+  }
   if (column.kind === 'link' && value && typeof value === 'object') {
     const source = value as { label?: string; url?: string | null }
     return source.url ? <Button component={RouterLink} to={source.url} size="small" sx={{ textTransform: 'none' }}>{source.label}</Button> : <>{source.label || '—'}</>
@@ -157,9 +229,11 @@ export function CrudPage({ resourceKey, embedded = false }: { resourceKey: strin
   const [draftPriority, setDraftPriority] = useState(searchParams.get('priority') || '')
   const [draftPrintingStatus, setDraftPrintingStatus] = useState(searchParams.get('printing_status') || '')
   const [draftFinishingStatus, setDraftFinishingStatus] = useState(searchParams.get('finishing_status') || '')
+  const [previewModal, setPreviewModal] = useState<{ src: string; title: string } | null>(null)
   const [outJobTab, setOutJobTab] = useState<'running' | 'cancelled'>('running')
   const [outJobPage, setOutJobPage] = useState(0)
   const [viewingOutJob, setViewingOutJob] = useState<ApiRecord | null>(null)
+  const [viewingDelivery, setViewingDelivery] = useState<ApiRecord | null>(null)
   const [statusModalJob, setStatusModalJob] = useState<ApiRecord | null>(null)
   const [newStatus, setNewStatus] = useState('')
   const [outJobPriority, setOutJobPriority] = useState(searchParams.get('priority') || '')
@@ -219,13 +293,7 @@ export function CrudPage({ resourceKey, embedded = false }: { resourceKey: strin
 
   const mutation = useMutation({
     mutationFn: async (payload: Record<string, unknown>) => {
-      const hasFile = Object.values(payload).some((value) => value instanceof File || (Array.isArray(value) && value.some((item) => item instanceof File)))
-      const body = hasFile ? new FormData() : payload
-      if (body instanceof FormData) Object.entries(payload).forEach(([key, value]) => {
-        if (Array.isArray(value)) value.forEach((item) => body.append(key, item instanceof File ? item : String(item)))
-        else body.append(key, value instanceof File ? value : String(value))
-      })
-      const options = hasFile ? { headers: { 'Content-Type': 'multipart/form-data' } } : undefined
+      const { body, options } = buildRequestBody(payload)
       return editing
         ? (await api.patch(`${config.endpoint}${editing.id}/`, body, options)).data
         : (await api.post(config.endpoint, body, options)).data
@@ -629,6 +697,7 @@ export function CrudPage({ resourceKey, embedded = false }: { resourceKey: strin
                       />
                     </TableCell>
                     <TableCell>JOB NO</TableCell>
+                    <TableCell>PREVIEW</TableCell>
                     <TableCell>CUSTOMER</TableCell>
                     <TableCell>VENDOR</TableCell>
                     <TableCell>JOB TYPE</TableCell>
@@ -673,6 +742,13 @@ export function CrudPage({ resourceKey, embedded = false }: { resourceKey: strin
                         </TableCell>
                         <TableCell sx={{ fontWeight: 700, color: '#1e293b', whiteSpace: 'nowrap' }}>
                           {String(row.job_number || `OJ-${row.id}`)}
+                        </TableCell>
+                        <TableCell>
+                          <PreviewThumbnail
+                            value={row.preview_image}
+                            title={`${String(row.job_number || `OJ-${row.id}`)} — ${customerName}`}
+                            onPreview={(src, title) => setPreviewModal({ src, title: title || 'Out Job Preview' })}
+                          />
                         </TableCell>
                         <TableCell>
                           <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25 }}>
@@ -859,9 +935,26 @@ export function CrudPage({ resourceKey, embedded = false }: { resourceKey: strin
                   })
                 ) : (
                   displayRows.map((row) => (
-                    <TableRow key={row.id} hover onDoubleClick={() => ['in-jobs', 'out-jobs'].includes(resourceKey) && !config.readOnly && openEdit(row)} sx={['in-jobs', 'out-jobs'].includes(resourceKey) && !config.readOnly ? { cursor: 'pointer' } : undefined}>
+                    <TableRow
+                      key={row.id}
+                      hover
+                      onDoubleClick={() => {
+                        if (resourceKey === 'deliveries') setViewingDelivery(row)
+                        else if (['in-jobs', 'out-jobs'].includes(resourceKey) && !config.readOnly) openEdit(row)
+                      }}
+                      sx={(['in-jobs', 'out-jobs'].includes(resourceKey) && !config.readOnly) || resourceKey === 'deliveries' ? { cursor: 'pointer' } : undefined}
+                    >
                       {resourceKey === 'in-jobs' && auth?.user.is_superuser && <TableCell padding="checkbox"><Checkbox checked={selectedJobIds.includes(Number(row.id))} disabled={Boolean(row.accepted_by) || row.printing_status !== 'pending'} onChange={(event) => setSelectedJobIds((current) => event.target.checked ? [...new Set([...current, Number(row.id)])] : current.filter((id) => id !== Number(row.id)))} /></TableCell>}
-                      {columns.map((column, index) => <TableCell key={column.key} sx={{ fontWeight: index === 0 ? 700 : 400, whiteSpace: 'nowrap' }}><CellValue value={row[column.key]} column={column} /></TableCell>)}
+                      {columns.map((column, index) => (
+                        <TableCell key={column.key} sx={{ fontWeight: index === 0 ? 700 : 400, whiteSpace: 'nowrap' }}>
+                          <CellValue
+                            value={row[column.key]}
+                            column={column}
+                            rowTitle={[row.job_number, row.customer_name].filter(Boolean).join(' — ')}
+                            onPreviewImage={(src, title) => setPreviewModal({ src, title: title || 'Preview Image' })}
+                          />
+                        </TableCell>
+                      ))}
                       {!config.readOnly && <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
                         {resourceKey === 'pipeline' && <><Tooltip title="Convert to in job"><IconButton size="small" color="secondary" onClick={() => navigate(`/pipeline/${row.id}/convert-to-in-job`)}><FactoryRounded fontSize="small" /></IconButton></Tooltip><Tooltip title="Convert to out job"><IconButton size="small" color="primary" onClick={() => navigate(`/pipeline/${row.id}/convert-to-out-job`)}><LocalShippingRounded fontSize="small" /></IconButton></Tooltip><Tooltip title="Delete pipeline job"><IconButton size="small" color="error" aria-label={`Delete Pipeline Job ${row.job_number}`} disabled={deleteMutation.isPending} onClick={() => setConfirmDeletePipelineJob(row)}><DeleteOutlineRounded fontSize="small" /></IconButton></Tooltip></>}
                         {resourceKey === 'enquiries' && <>
@@ -888,6 +981,13 @@ export function CrudPage({ resourceKey, embedded = false }: { resourceKey: strin
                               onClick={() => setPaymentJob({ job: row, kind: resourceKey === 'in-jobs' ? 'in' : 'out' })}
                             >
                               <PaymentsRounded fontSize="small" />
+                            </IconButton>
+                          </Tooltip>
+                        )}
+                        {resourceKey === 'deliveries' && (
+                          <Tooltip title="View Job & Delivery Details">
+                            <IconButton size="small" onClick={() => setViewingDelivery(row)}>
+                              <VisibilityRounded fontSize="small" />
                             </IconButton>
                           </Tooltip>
                         )}
@@ -1031,6 +1131,16 @@ export function CrudPage({ resourceKey, embedded = false }: { resourceKey: strin
                   ['Status', humanize(viewingOutJob.status || 'pending')], ['Delivery Date', formatDate(viewingOutJob.delivery_date)],
                 ].map(([label, value]) => <Box key={String(label)}><Typography variant="caption" color="text.secondary" fontWeight={700}>{String(label)}</Typography><Typography variant="body2" fontWeight={650}>{String(value ?? '—')}</Typography></Box>)}
               </Box>
+              {Boolean(viewingOutJob.preview_image) && (
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, pt: 0.5 }}>
+                  <Typography variant="caption" color="text.secondary" fontWeight={700}>Preview Image:</Typography>
+                  <PreviewThumbnail
+                    value={viewingOutJob.preview_image}
+                    title={`${String(viewingOutJob.job_number || 'Out Job')} — ${String(viewingOutJob.customer_name || '')}`}
+                    onPreview={(src, title) => setPreviewModal({ src, title: title || 'Out Job Preview' })}
+                  />
+                </Box>
+              )}
               {canShowPayments && <>
                 <Box sx={{ borderTop: '3px solid #1e293b', pt: 1.25 }}>
                   <Typography variant="subtitle2" fontWeight={800} sx={{ mb: 1 }}>Customer Details</Typography>
@@ -1242,6 +1352,140 @@ export function CrudPage({ resourceKey, embedded = false }: { resourceKey: strin
       {selectedInvoiceId && (
         <InvoicePreviewDialog invoiceId={selectedInvoiceId} onClose={() => setSelectedInvoiceId(null)} />
       )}
+
+      <ImagePreviewDialog
+        open={Boolean(previewModal)}
+        src={previewModal?.src || ''}
+        title={previewModal?.title}
+        onClose={() => setPreviewModal(null)}
+      />
+
+      <Dialog open={Boolean(viewingDelivery)} onClose={() => setViewingDelivery(null)} maxWidth="md" fullWidth>
+        <DialogTitle sx={{ fontWeight: 800, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <span>Delivery & Job Details — {String(viewingDelivery?.job_number || '')}</span>
+          {viewingDelivery && (
+            <Chip
+              size="small"
+              label={humanize(viewingDelivery.status || 'pending')}
+              color={statusColors[String(viewingDelivery.status)] || 'default'}
+              sx={{ fontWeight: 700 }}
+            />
+          )}
+        </DialogTitle>
+        <DialogContent dividers>
+          {viewingDelivery && (() => {
+            const jobDetails = (viewingDelivery.job_details || {}) as Record<string, unknown>
+            return (
+              <Box sx={{ display: 'grid', gap: 2 }}>
+                <Box>
+                  <Typography variant="subtitle2" fontWeight={800} sx={{ mb: 1 }}>Job Details</Typography>
+                  <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2, 1fr)', sm: 'repeat(4, 1fr)' }, gap: 1.5 }}>
+                    {[
+                      ['Job No', viewingDelivery.job_number],
+                      ['Job Kind', jobDetails.kind],
+                      ['Customer', jobDetails.customer_name],
+                      ['Customer Contact', jobDetails.contact_number],
+                      ['Job Type', jobDetails.job_type || viewingDelivery.job_type],
+                      ['Quantity', jobDetails.quantity],
+                      ['Job Status', jobDetails.status],
+                      ...(jobDetails.vendor ? [['Vendor', jobDetails.vendor]] : []),
+                      ...(jobDetails.designer ? [['Designer', jobDetails.designer]] : []),
+                    ].map(([label, value]) => (
+                      <Box key={String(label)}>
+                        <Typography variant="caption" color="text.secondary" fontWeight={700}>{String(label)}</Typography>
+                        <Typography variant="body2" fontWeight={650}>{String(value || '—')}</Typography>
+                      </Box>
+                    ))}
+                  </Box>
+                  {Boolean(jobDetails.remarks) && (
+                    <Box sx={{ mt: 1.25 }}>
+                      <Typography variant="caption" color="text.secondary" fontWeight={700}>Job Remarks</Typography>
+                      <Typography variant="body2" sx={{ bgcolor: '#f8fafc', p: 1, borderRadius: 1, mt: 0.25 }}>{String(jobDetails.remarks)}</Typography>
+                    </Box>
+                  )}
+                  {Boolean(viewingDelivery.preview_image) && (
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mt: 1.5 }}>
+                      <Typography variant="caption" color="text.secondary" fontWeight={700}>Preview Image:</Typography>
+                      <PreviewThumbnail
+                        value={viewingDelivery.preview_image}
+                        title={`${String(viewingDelivery.job_number || 'Job')} — ${String(jobDetails.customer_name || '')}`}
+                        onPreview={(src, title) => setPreviewModal({ src, title: title || 'Job Preview' })}
+                      />
+                    </Box>
+                  )}
+                </Box>
+
+                {canShowPayments && jobDetails.total_amount !== undefined && (
+                  <Box sx={{ borderTop: '2px solid #e2e8f0', pt: 1.5 }}>
+                    <Typography variant="subtitle2" fontWeight={800} sx={{ mb: 1 }}>Payment Summary</Typography>
+                    <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 1.5 }}>
+                      <Box><Typography variant="caption" color="text.secondary" fontWeight={700}>Total Value</Typography><Typography variant="body2" fontWeight={700}>{formatMoney(jobDetails.total_amount)}</Typography></Box>
+                      <Box><Typography variant="caption" color="text.secondary" fontWeight={700}>Advance Paid</Typography><Typography variant="body2" fontWeight={700} color="success.main">{formatMoney(jobDetails.advance)}</Typography></Box>
+                      <Box><Typography variant="caption" color="text.secondary" fontWeight={700}>Balance</Typography><Typography variant="body2" fontWeight={700} color={Number(jobDetails.balance || 0) > 0 ? 'error.main' : 'text.primary'}>{formatMoney(jobDetails.balance)}</Typography></Box>
+                    </Box>
+                  </Box>
+                )}
+
+                <Box sx={{ borderTop: '2px solid #e2e8f0', pt: 1.5 }}>
+                  <Typography variant="subtitle2" fontWeight={800} sx={{ mb: 1 }}>Delivery Information</Typography>
+                  <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2, 1fr)', sm: 'repeat(4, 1fr)' }, gap: 1.5 }}>
+                    {[
+                      ['Delivery Date', formatDate(viewingDelivery.delivery_date)],
+                      ['Method', viewingDelivery.method],
+                      ['Transport', viewingDelivery.transport_company],
+                      ['Contact Person', viewingDelivery.contact_person],
+                      ['Contact Number', viewingDelivery.contact_number],
+                      ['Delivery Charges', formatMoney(viewingDelivery.delivery_charges)],
+                    ].map(([label, value]) => (
+                      <Box key={String(label)}>
+                        <Typography variant="caption" color="text.secondary" fontWeight={700}>{String(label)}</Typography>
+                        <Typography variant="body2" fontWeight={650}>{String(value || '—')}</Typography>
+                      </Box>
+                    ))}
+                  </Box>
+                  {Boolean(viewingDelivery.address) && (
+                    <Box sx={{ mt: 1.25 }}>
+                      <Typography variant="caption" color="text.secondary" fontWeight={700}>Address</Typography>
+                      <Typography variant="body2">{String(viewingDelivery.address)}</Typography>
+                    </Box>
+                  )}
+                  {Boolean(viewingDelivery.instructions) && (
+                    <Box sx={{ mt: 1 }}>
+                      <Typography variant="caption" color="text.secondary" fontWeight={700}>Instructions</Typography>
+                      <Typography variant="body2">{String(viewingDelivery.instructions)}</Typography>
+                    </Box>
+                  )}
+                </Box>
+              </Box>
+            )
+          })()}
+        </DialogContent>
+        <DialogActions sx={{ px: 3, py: 1.5 }}>
+          {Boolean(viewingDelivery?.invoice_id) && (
+            <Button
+              variant="outlined"
+              startIcon={<ReceiptLongRounded />}
+              onClick={() => setSelectedInvoiceId(Number(viewingDelivery?.invoice_id))}
+            >
+              View Invoice
+            </Button>
+          )}
+          {viewingDelivery && (
+            <Button
+              variant="outlined"
+              startIcon={<EditRounded />}
+              onClick={() => {
+                const target = viewingDelivery
+                setViewingDelivery(null)
+                openEdit(target)
+              }}
+            >
+              Edit Delivery
+            </Button>
+          )}
+          <Button variant="contained" onClick={() => setViewingDelivery(null)}>Close</Button>
+        </DialogActions>
+      </Dialog>
 
       <Dialog open={Boolean(confirmDeletePipelineJob)} onClose={() => !deleteMutation.isPending && setConfirmDeletePipelineJob(null)} maxWidth="xs" fullWidth>
         <DialogTitle sx={{ fontWeight: 700 }}>Delete Pipeline Job</DialogTitle>

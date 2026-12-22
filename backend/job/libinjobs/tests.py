@@ -255,6 +255,161 @@ class JobWorkflowApiTests(APITestCase):
             }, format='multipart')
             self.assertEqual(invalid.status_code, status.HTTP_400_BAD_REQUEST)
 
+    def test_in_job_and_out_job_preview_image_upload_and_clear(self):
+        image_data = BytesIO()
+        Image.new('RGB', (4, 4), color='green').save(image_data, format='PNG')
+        with TemporaryDirectory() as media_dir, override_settings(MEDIA_ROOT=media_dir):
+            in_resp = self.client.post(reverse('libinjobs:injob-list'), {
+                'customer_name': 'Preview In Customer',
+                'job_type': 'Brochure',
+                'quantity': 50,
+                'preview_image': SimpleUploadedFile('in-preview.png', image_data.getvalue(), content_type='image/png'),
+            }, format='multipart')
+            self.assertEqual(in_resp.status_code, status.HTTP_201_CREATED)
+            in_id = in_resp.data['id']
+            self.assertEqual(self.client.post(reverse('libinjobs:injob-accept', args=(in_id,))).status_code, status.HTTP_200_OK)
+            in_detail = self.client.get(reverse('libinjobs:injob-detail', args=(in_id,)))
+            self.assertEqual(in_detail.status_code, status.HTTP_200_OK)
+            self.assertTrue(in_detail.data['preview_image'])
+
+            delivery_resp = self.client.post(reverse('libinjobs:delivery-list'), {
+                'in_job': in_id,
+                'status': 'pending',
+            }, format='json')
+            self.assertEqual(delivery_resp.status_code, status.HTTP_201_CREATED)
+            self.assertTrue(delivery_resp.data['preview_image'])
+            self.assertEqual(delivery_resp.data['job_details']['customer_name'], 'Preview In Customer')
+            self.assertEqual(delivery_resp.data['job_details']['kind'], 'In Job')
+
+            in_cleared = self.client.patch(reverse('libinjobs:injob-detail', args=(in_id,)), {
+                'preview_image': '',
+            }, format='json')
+            self.assertEqual(in_cleared.status_code, status.HTTP_200_OK)
+            self.assertIsNone(in_cleared.data['preview_image'])
+
+            out_resp = self.client.post(reverse('libinjobs:outjob-list'), {
+                'customer_name': 'Preview Out Customer',
+                'vendor': 'Offset Vendor',
+                'job_type': 'Flex',
+                'quantity': 10,
+                'preview_image': SimpleUploadedFile('out-preview.png', image_data.getvalue(), content_type='image/png'),
+            }, format='multipart')
+            self.assertEqual(out_resp.status_code, status.HTTP_201_CREATED)
+            out_id = out_resp.data['id']
+            self.assertEqual(self.client.post(reverse('libinjobs:outjob-accept', args=(out_id,))).status_code, status.HTTP_200_OK)
+            out_detail = self.client.get(reverse('libinjobs:outjob-detail', args=(out_id,)))
+            self.assertEqual(out_detail.status_code, status.HTTP_200_OK)
+            self.assertTrue(out_detail.data['preview_image'])
+
+            out_cleared = self.client.patch(reverse('libinjobs:outjob-detail', args=(out_id,)), {
+                'preview_image': '',
+            }, format='json')
+            self.assertEqual(out_cleared.status_code, status.HTTP_200_OK)
+            self.assertIsNone(out_cleared.data['preview_image'])
+
+    def test_daybook_from_date_to_date_filter(self):
+        self.client.post(reverse('libinjobs:daybook-list'), {
+            'entry_type': 'income',
+            'particulars': 'Day 1 Income',
+            'amount': 100,
+            'payment_method': 'Petty Cash',
+            'date': '2026-12-01',
+        }, format='json')
+        self.client.post(reverse('libinjobs:daybook-list'), {
+            'entry_type': 'expense',
+            'particulars': 'Day 2 Expense',
+            'amount': 40,
+            'payment_method': 'Petty Cash',
+            'date': '2026-12-02',
+        }, format='json')
+        self.client.post(reverse('libinjobs:daybook-list'), {
+            'entry_type': 'income',
+            'particulars': 'Day 3 Income',
+            'amount': 200,
+            'payment_method': 'GPay',
+            'date': '2026-12-03',
+        }, format='json')
+
+        resp = self.client.get(reverse('libinjobs:daybook-list'), {
+            'from_date': '2026-12-01',
+            'to_date': '2026-12-02',
+        })
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data['from_date'], '2026-12-01')
+        self.assertEqual(resp.data['to_date'], '2026-12-02')
+        self.assertEqual([item['particulars'] for item in resp.data['incomes']], ['Day 1 Income'])
+        self.assertEqual([item['particulars'] for item in resp.data['expenses']], ['Day 2 Expense'])
+        self.assertEqual(resp.data['net_earned'], 60.0)
+
+    def test_wastage_shows_job_designer_and_printer_name(self):
+        designer = get_user_model().objects.create_user(username='des1', first_name='Asha', last_name='Rao')
+        operator = get_user_model().objects.create_user(username='prt1', first_name='Ravi', last_name='Kumar')
+        in_job = InJob.objects.create(
+            customer_name='Wastage Cust',
+            job_type='Flyer',
+            quantity=100,
+            designer=designer,
+            printing_operator=operator,
+            created_by=self.user,
+        )
+        wastage = self.client.post(reverse('libinjobs:wastagerecord-list'), {
+            'wastage_type': 'print',
+            'quantity': 5,
+            'in_job': in_job.pk,
+            'reason': 'Color mismatch',
+        }, format='json')
+        self.assertEqual(wastage.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(wastage.data['designer_name'], 'Asha Rao')
+        self.assertEqual(wastage.data['printer_name'], 'Ravi Kumar')
+
+        manual = self.client.post(reverse('libinjobs:wastagerecord-list'), {
+            'wastage_type': 'paper',
+            'quantity': 3,
+            'designer_name': 'Manual Designer',
+            'printer_name': 'Manual Printer',
+            'reason': 'Paper jam',
+        }, format='json')
+        self.assertEqual(manual.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(manual.data['designer_name'], 'Manual Designer')
+        self.assertEqual(manual.data['printer_name'], 'Manual Printer')
+
+        edited = self.client.patch(reverse('libinjobs:wastagerecord-detail', args=(manual.data['id'],)), {
+            'designer_name': 'Updated Designer',
+            'printer_name': 'Updated Printer',
+        }, format='json')
+        self.assertEqual(edited.status_code, status.HTTP_200_OK)
+        self.assertEqual(edited.data['designer_name'], 'Updated Designer')
+        self.assertEqual(edited.data['printer_name'], 'Updated Printer')
+
+    def test_out_job_with_zero_total_amount_does_not_move_to_delivery(self):
+        out_job = OutJob.objects.create(
+            customer_name='Zero Amount Cust',
+            vendor='Vendor X',
+            job_type='Banner',
+            quantity=1,
+            total_amount=0,
+            advance=0,
+            status=OutJob.Status.COMPLETED,
+            created_by=self.user,
+            accepted_by=self.user,
+        )
+        from .services import handoff_completed_job_to_delivery
+        self.assertIsNone(handoff_completed_job_to_delivery(out_job, self.user))
+        self.assertFalse(Delivery.objects.filter(out_job=out_job).exists())
+
+        ready_attempt = self.client.post(reverse('libinjobs:delivery-list'), {
+            'out_job': out_job.pk,
+            'status': 'ready',
+        }, format='json')
+        self.assertEqual(ready_attempt.status_code, status.HTTP_400_BAD_REQUEST)
+
+        out_job.total_amount = 500
+        out_job.advance = 500
+        out_job.save(update_fields=('total_amount', 'advance', 'updated_at'))
+        delivery = handoff_completed_job_to_delivery(out_job, self.user)
+        self.assertIsNotNone(delivery)
+        self.assertEqual(delivery.status, Delivery.Status.READY)
+
     def test_pipeline_accepts_multiple_reference_files_and_more_on_edit(self):
         image_data = BytesIO()
         Image.new('RGB', (2, 2), color='blue').save(image_data, format='PNG')

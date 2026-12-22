@@ -5,6 +5,7 @@ import { api, apiError } from '../api/client'
 import { useAuth } from '../auth/AuthContext'
 import type { ApiRecord } from '../types'
 import { InJobQuickAddDialog } from './InJobQuickAddDialog'
+import { PreviewImageField } from './PreviewImageField'
 import PaymentsRounded from '@mui/icons-material/PaymentsRounded'
 
 type Customer = { id: number; name: string; mobile: string }
@@ -59,11 +60,12 @@ export function OutJobForm({ row, pending, error, onClose, onSave, dialog = fals
   const { auth, can } = useAuth()
   const admin = Boolean(auth?.user.is_superuser)
   const [values, setValues] = useState<Values>(() => initial(row))
+  const [previewImage, setPreviewImage] = useState<File | null | undefined>(undefined)
   const [quickCustomer, setQuickCustomer] = useState(false)
   const [createdCustomer, setCreatedCustomer] = useState<Customer | null>(null)
   const [validation, setValidation] = useState('')
   const options = useQuery({ queryKey: ['out-job-create-options'], queryFn: async () => (await api.get<Options>('/out-jobs/create-options/')).data })
-  useEffect(() => { setValues(initial(row)) }, [row?.id])
+  useEffect(() => { setValues(initial(row)); setPreviewImage(undefined) }, [row?.id])
   const set = (name: string, value: string | boolean) => setValues((current) => ({ ...current, [name]: value }))
   const field = (name: string, label: string, required = false, props: Record<string, unknown> = {}) => <TextField key={name} label={label} value={values[name] ?? ''} onChange={(event) => set(name, event.target.value)} required={required} fullWidth size="small" {...props} />
   const money = (name: string, label: string) => field(name, label, false, { type: 'number', slotProps: { htmlInput: { min: 0, step: '0.01' } } })
@@ -104,6 +106,11 @@ export function OutJobForm({ row, pending, error, onClose, onSave, dialog = fals
       else payload[key] = value
     })
     if (row && String(row?.job_number || '').startsWith('PL')) delete payload.customer
+    if (previewImage instanceof File) {
+      payload.preview_image = previewImage
+    } else if (previewImage === null && row?.preview_image) {
+      payload.preview_image = null
+    }
     onSave(payload)
   }
 
@@ -157,6 +164,14 @@ export function OutJobForm({ row, pending, error, onClose, onSave, dialog = fals
         <Typography color="text.secondary" fontSize={12} sx={{ gridColumn: '1 / -1' }}>Leave all unchecked for customer pickup.</Typography>
       </Section>
       <Section title="Remarks">{field('remarks', 'Remarks', false, { multiline: true, minRows: 2, sx: { gridColumn: '1 / -1' } })}</Section>
+      <Section title="Preview Image">
+        <PreviewImageField
+          existingUrl={typeof row?.preview_image === 'string' ? row.preview_image : null}
+          value={previewImage}
+          onChange={setPreviewImage}
+          title={row?.job_number ? `Out Job ${String(row.job_number)}` : 'Out Job Preview'}
+        />
+      </Section>
       {admin && <>
         <Section title="Finance (Admin Only)">
           {money('total_amount', 'Total Amount')}{money('advance', 'Advance')}

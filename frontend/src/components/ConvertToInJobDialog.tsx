@@ -6,6 +6,7 @@ import { api, apiError } from '../api/client'
 import { useAuth } from '../auth/AuthContext'
 import type { ApiRecord } from '../types'
 import { InJobQuickAddDialog, type QuickAddTarget } from './InJobQuickAddDialog'
+import { PreviewImageField } from './PreviewImageField'
 
 type Item = { id: number; name: string; [key: string]: unknown }
 type UserItem = { id: number; username: string; first_name: string; last_name: string }
@@ -252,6 +253,7 @@ export function ConvertToInJobDialog({ row, pending, error, page = false, standa
 }) {
   const { can, canShowPayments } = useAuth()
   const [form, setForm] = useState<Form>(() => initialForm(row))
+  const [previewImage, setPreviewImage] = useState<File | null | undefined>(undefined)
   const [quickAddTarget, setQuickAddTarget] = useState<QuickAddTarget | null>(null)
   const touched = useRef(new Set<string>())
   const isPipelineConversion = Boolean(row?.id && !standalone && String(row?.job_number || '').startsWith('PL-'))
@@ -269,7 +271,7 @@ export function ConvertToInJobDialog({ row, pending, error, page = false, standa
     window.addEventListener('focus', refreshChoices)
     return () => window.removeEventListener('focus', refreshChoices)
   }, [options.refetch])
-  useEffect(() => { setForm(initialForm(row)); touched.current.clear() }, [row?.id])
+  useEffect(() => { setForm(initialForm(row)); setPreviewImage(undefined); touched.current.clear() }, [row?.id])
   useEffect(() => {
     const selected = options.data?.customers.find((customer) => String(customer.id) === String(row?.customer || ''))
     if (selected) setForm((current) => ({
@@ -504,6 +506,11 @@ export function ConvertToInJobDialog({ row, pending, error, page = false, standa
       }
       else payload[key] = value
     })
+    if (previewImage instanceof File) {
+      payload.preview_image = previewImage
+    } else if (previewImage === null && row?.preview_image) {
+      payload.preview_image = null
+    }
     onSave(payload)
   }
   const userLabel = (user: UserItem) => [user.first_name, user.last_name].filter(Boolean).join(' ') || user.username
@@ -643,6 +650,14 @@ export function ConvertToInJobDialog({ row, pending, error, page = false, standa
           {field('invoice_no', 'Invoice No')}{number('gst_percent', 'GST %')}
         </Section>}
         <Section title="General Remark">{field('remarks', 'Remark', { multiline: true, minRows: 3, sx: { gridColumn: '1 / -1' } })}</Section>
+        <Section title="Preview Image">
+          <PreviewImageField
+            existingUrl={typeof row?.preview_image === 'string' ? row.preview_image : null}
+            value={previewImage}
+            onChange={setPreviewImage}
+            title={row?.job_number ? `In Job ${String(row.job_number)}` : 'In Job Preview'}
+          />
+        </Section>
       </>}
     </DialogContent>
     <DialogActions sx={{ p: 2 }}><Button onClick={onClose} disabled={pending}>Cancel</Button><Button type="submit" variant="contained" disabled={pending || options.isLoading || options.isError}>{pending ? 'Saving…' : (row?.id && (String(row.job_number || '').startsWith('IN-') || standalone)) ? 'Save Changes' : standalone ? 'Create Job' : 'Convert to In Job'}</Button></DialogActions>

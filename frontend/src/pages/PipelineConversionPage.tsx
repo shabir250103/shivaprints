@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Alert, Box, Button, CircularProgress } from '@mui/material'
 import ArrowBackRounded from '@mui/icons-material/ArrowBackRounded'
 import { useNavigate, useParams } from 'react-router'
-import { api, apiError } from '../api/client'
+import { api, apiError, buildRequestBody } from '../api/client'
 import { useAuth } from '../auth/AuthContext'
 import { ConvertToInJobDialog } from '../components/ConvertToInJobDialog'
 import { OutJobForm } from '../components/OutJobForm'
@@ -22,7 +22,10 @@ export function PipelineConversionPage({ kind }: { kind: 'in' | 'out' }) {
     queryFn: async () => (await api.get<ApiRecord>(`/pipeline-jobs/${id}/`)).data,
   })
   const save = useMutation({
-    mutationFn: async (payload: Record<string, unknown>) => (await api.post(`/pipeline-jobs/${id}/convert-to-${kind}-job/`, payload)).data,
+    mutationFn: async (payload: Record<string, unknown>) => {
+      const { body, options } = buildRequestBody(payload)
+      return (await api.post(`/pipeline-jobs/${id}/convert-to-${kind}-job/`, body, options)).data
+    },
     onSuccess: async (saved: ApiRecord) => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['resource'] }),

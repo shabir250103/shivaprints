@@ -757,7 +757,7 @@ class JobDocumentViewSet(SearchableModelViewSet):
 
 
 class DeliveryViewSet(SearchableModelViewSet):
-    queryset = Delivery.objects.select_related('in_job', 'out_job', 'created_by')
+    queryset = Delivery.objects.select_related('in_job', 'in_job__designer', 'out_job', 'created_by')
     serializer_class = DeliverySerializer
     search_fields = ('in_job__job_number', 'out_job__job_number', 'contact_person', 'contact_number', 'transport_company')
 
@@ -892,7 +892,10 @@ class MachineStatusHistoryViewSet(viewsets.ReadOnlyModelViewSet):
 
 
 class WastageRecordViewSet(SearchableModelViewSet):
-    queryset = WastageRecord.objects.select_related('machine', 'stock_item', 'in_job', 'out_job', 'recorded_by')
+    queryset = WastageRecord.objects.select_related(
+        'machine', 'stock_item', 'in_job', 'in_job__designer',
+        'in_job__printing_operator', 'in_job__printer', 'out_job', 'recorded_by',
+    )
     serializer_class = WastageRecordSerializer
     search_fields = ('reason', 'in_job__job_number', 'out_job__job_number', 'machine__name')
 
@@ -1647,15 +1650,30 @@ class DayBookViewSet(viewsets.ViewSet):
 
     def list(self, request):
         from datetime import datetime
-        date_str = request.query_params.get('date')
-        target_date = timezone.localdate()
-        if date_str:
+
+        def parse_date_param(raw):
+            if not raw:
+                return None
             for fmt in ('%Y-%m-%d', '%d.%m.%Y', '%d-%m-%Y'):
                 try:
-                    target_date = datetime.strptime(date_str, fmt).date()
-                    break
+                    return datetime.strptime(str(raw).strip(), fmt).date()
                 except ValueError:
                     pass
+            return None
+
+        today = timezone.localdate()
+        target_date = parse_date_param(request.query_params.get('date')) or today
+        from_date = parse_date_param(request.query_params.get('from_date'))
+        to_date = parse_date_param(request.query_params.get('to_date'))
+
+        if from_date and to_date:
+            start_date, end_date = (from_date, to_date) if from_date <= to_date else (to_date, from_date)
+        elif from_date:
+            start_date = end_date = from_date
+        elif to_date:
+            start_date = end_date = to_date
+        else:
+            start_date = end_date = target_date
 
         method_filter = (request.query_params.get('method') or '').strip().lower()
 
@@ -1673,10 +1691,10 @@ class DayBookViewSet(viewsets.ViewSet):
         incomes = []
         expenses = []
 
-        # Only manual Finance Entries for the selected target_date (purely manual, resets to 0 if no entries on new day)
-        fe_in_qs = FinanceEntry.objects.filter(entry_date=target_date, entry_type='credit').select_related(
-            'account', 'created_by'
-        ).order_by('created_at', 'id')
+        # Manual Finance Entries for the selected date range
+        fe_in_qs = FinanceEntry.objects.filter(
+            entry_date__range=(start_date, end_date), entry_type='credit',
+        ).select_related('account', 'created_by').order_by('entry_date', 'created_at', 'id')
         for fe in fe_in_qs:
             acc_key, acc_label = classify_account(fe)
             if method_filter and method_filter != 'all':
@@ -1691,8 +1709,8 @@ class DayBookViewSet(viewsets.ViewSet):
                 'id': f"fe-{fe.pk}",
                 'raw_id': fe.pk,
                 'source_type': 'manual_income',
-                'date': target_date.strftime('%d.%m.%Y'),
-                'iso_date': str(target_date),
+                'date': fe.entry_date.strftime('%d.%m.%Y'),
+                'iso_date': str(fe.entry_date),
                 'particulars': fe.description or fe.category or 'Income',
                 'payment_method': acc_label,
                 'account_type': acc_key,
@@ -1705,9 +1723,9 @@ class DayBookViewSet(viewsets.ViewSet):
                 'can_delete': True,
             })
 
-        fe_ex_qs = FinanceEntry.objects.filter(entry_date=target_date, entry_type__in=('expense', 'debit')).select_related(
-            'account', 'supplier', 'created_by'
-        ).order_by('created_at', 'id')
+        fe_ex_qs = FinanceEntry.objects.filter(
+            entry_date__range=(start_date, end_date), entry_type__in=('expense', 'debit'),
+        ).select_related('account', 'supplier', 'created_by').order_by('entry_date', 'created_at', 'id')
         for fe in fe_ex_qs:
             acc_key, acc_label = classify_account(fe)
             if method_filter and method_filter != 'all':
@@ -1723,8 +1741,8 @@ class DayBookViewSet(viewsets.ViewSet):
                 'id': f"fe-{fe.pk}",
                 'raw_id': fe.pk,
                 'source_type': 'manual_expense',
-                'date': target_date.strftime('%d.%m.%Y'),
-                'iso_date': str(target_date),
+                'date': fe.entry_date.strftime('%d.%m.%Y'),
+                'iso_date': str(fe.entry_date),
                 'particulars': particulars,
                 'payment_method': acc_label,
                 'account_type': acc_key,
@@ -1752,10 +1770,10 @@ class DayBookViewSet(viewsets.ViewSet):
         first_payment_expense = sum(item['amount'] for item in expenses if item['account_type'] == 'first_payment')
         gpay_expense = sum(item['amount'] for item in expenses if item['account_type'] == 'gpay')
 
-        # Carry forward Petty Cash and First Payment balances from previous days (GPay resets to 0 each day)
+        # Carry forward Petty Cash and First Payment balances from before start_date (GPay resets to 0 each day)
         opening_petty_cash = 0.0
         opening_first_payment = 0.0
-        prior_entries = FinanceEntry.objects.filter(entry_date__lt=target_date).select_related('account')
+        prior_entries = FinanceEntry.objects.filter(entry_date__lt=start_date).select_related('account')
         for fe in prior_entries:
             acc_key, _ = classify_account(fe)
             amt = float(fe.amount)
@@ -1770,9 +1788,17 @@ class DayBookViewSet(viewsets.ViewSet):
         total_income = petty_cash_income + first_payment_income + gpay_income
         net_earned = total_income - total_expenses
 
+        date_display = (
+            start_date.strftime('%d.%m.%Y')
+            if start_date == end_date
+            else f"{start_date.strftime('%d.%m.%Y')} - {end_date.strftime('%d.%m.%Y')}"
+        )
+
         return Response({
-            'date': target_date.isoformat(),
-            'date_display': target_date.strftime('%d.%m.%Y'),
+            'date': start_date.isoformat(),
+            'from_date': start_date.isoformat(),
+            'to_date': end_date.isoformat(),
+            'date_display': date_display,
             'incomes': incomes,
             'expenses': expenses,
             'total_income': round(total_income, 2),

@@ -41,7 +41,7 @@ export interface FieldConfig {
 export interface ColumnConfig {
   key: string
   label: string
-  kind?: 'text' | 'status' | 'money' | 'date' | 'boolean' | 'link'
+  kind?: 'text' | 'status' | 'money' | 'date' | 'boolean' | 'link' | 'image'
 }
 
 export interface ResourceConfig {

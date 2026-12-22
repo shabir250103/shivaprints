@@ -378,6 +378,7 @@ class InJob(NumberedJobModel):
     invoice_no = models.CharField(max_length=100, blank=True, db_index=True)
     gst_percent = models.DecimalField(max_digits=5, decimal_places=2, default=0)
     remarks = models.TextField(blank=True)
+    preview_image = models.ImageField(upload_to='job_previews/in/%Y/%m/', blank=True, null=True)
     assigned_users = models.ManyToManyField(settings.AUTH_USER_MODEL, related_name='assigned_in_jobs', blank=True)
     assigned_departments = models.ManyToManyField(Department, related_name='assigned_in_jobs', blank=True)
     accepted_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, related_name='accepted_in_jobs', null=True, blank=True)
@@ -487,6 +488,7 @@ class OutJob(NumberedJobModel):
     delivery_courier = models.BooleanField(default=False)
     delivery_time = models.TimeField(null=True, blank=True)
     remarks = models.TextField(blank=True, null=True)
+    preview_image = models.ImageField(upload_to='job_previews/out/%Y/%m/', blank=True, null=True)
     total_amount = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     advance = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     supplier_expenses = models.DecimalField(max_digits=14, decimal_places=2, default=0)
@@ -618,7 +620,7 @@ class Delivery(TimeStampedModel):
             )
             if not complete:
                 raise ValidationError({'status': 'Production must be complete before releasing a delivery.'})
-            if self.in_job_id and job.total_amount <= 0:
+            if job.total_amount <= 0:
                 raise ValidationError({'status': 'Customer payment must be greater than zero before releasing a delivery.'})
             if job.total_amount > 0 and job.advance < job.total_amount:
                 raise ValidationError({'status': 'Full customer payment is required before releasing a delivery.'})
@@ -726,6 +728,8 @@ class WastageRecord(TimeStampedModel):
     in_job = models.ForeignKey(InJob, on_delete=models.SET_NULL, related_name='wastage_records', null=True, blank=True)
     out_job = models.ForeignKey(OutJob, on_delete=models.SET_NULL, related_name='wastage_records', null=True, blank=True)
     wastage_date = models.DateField(default=timezone.localdate, db_index=True)
+    designer_name = models.CharField(max_length=150, blank=True)
+    printer_name = models.CharField(max_length=150, blank=True)
     reason = models.TextField()
     recorded_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='wastage_records')
 

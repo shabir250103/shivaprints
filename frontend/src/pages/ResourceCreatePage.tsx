@@ -3,7 +3,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Alert, Box, Button } from '@mui/material'
 import ArrowBackRounded from '@mui/icons-material/ArrowBackRounded'
 import { useLocation, useNavigate } from 'react-router'
-import { api, apiError } from '../api/client'
+import { api, apiError, buildRequestBody } from '../api/client'
 import { useAuth } from '../auth/AuthContext'
 import { RecordDialog } from '../components/RecordDialog'
 import { ConvertToInJobDialog } from '../components/ConvertToInJobDialog'
@@ -43,13 +43,8 @@ export function ResourceCreatePage({ resourceKey }: { resourceKey: string }) {
     mutationFn: async (payload: Record<string, unknown>) => {
       if (resourceKey === 'finance') payload = { ...payload, request_key: financeRequestKey }
       if (resourceKey === 'pipeline' && sourceEnquiry?.id) payload = { ...payload, source_enquiry: sourceEnquiry.id }
-      const hasFile = Object.values(payload).some((value) => value instanceof File || (Array.isArray(value) && value.some((item) => item instanceof File)))
-      const body = hasFile ? new FormData() : payload
-      if (body instanceof FormData) Object.entries(payload).forEach(([key, value]) => {
-        if (Array.isArray(value)) value.forEach((item) => body.append(key, item instanceof File ? item : String(item)))
-        else body.append(key, value instanceof File ? value : String(value))
-      })
-      return (await api.post(config.endpoint, body, hasFile ? { headers: { 'Content-Type': 'multipart/form-data' } } : undefined)).data
+      const { body, options } = buildRequestBody(payload)
+      return (await api.post(config.endpoint, body, options)).data
     },
     onSuccess: async (saved: ApiRecord) => {
       await Promise.all([

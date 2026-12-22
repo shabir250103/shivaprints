@@ -54,6 +54,35 @@ export function resolveMediaUrl(url?: string): string {
   return cleanUrl
 }
 
+export function buildRequestBody(payload: Record<string, unknown>): {
+  body: FormData | Record<string, unknown>
+  options?: { headers: { 'Content-Type': string } }
+} {
+  const hasFile = Object.values(payload).some(
+    (value) => value instanceof File || (Array.isArray(value) && value.some((item) => item instanceof File)),
+  )
+  if (!hasFile) return { body: payload }
+
+  const body = new FormData()
+  Object.entries(payload).forEach(([key, value]) => {
+    if (value === undefined) return
+    if (Array.isArray(value)) {
+      value.forEach((item) => body.append(key, item instanceof File ? item : String(item)))
+      return
+    }
+    if (value instanceof File) {
+      body.append(key, value)
+      return
+    }
+    if (value === null) {
+      body.append(key, '')
+      return
+    }
+    body.append(key, typeof value === 'boolean' ? (value ? 'true' : 'false') : String(value))
+  })
+  return { body, options: { headers: { 'Content-Type': 'multipart/form-data' } } }
+}
+
 export function apiError(error: unknown): string {
   if (!axios.isAxiosError(error)) return 'Something went wrong. Please try again.'
   const data = error.response?.data

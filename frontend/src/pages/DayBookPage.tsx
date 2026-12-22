@@ -12,12 +12,14 @@ import ArrowForwardRounded from '@mui/icons-material/ArrowForwardRounded'
 import CalendarTodayRounded from '@mui/icons-material/CalendarTodayRounded'
 import DeleteOutlineRounded from '@mui/icons-material/DeleteOutlineRounded'
 import AccountBalanceWalletRounded from '@mui/icons-material/AccountBalanceWalletRounded'
+import DownloadRounded from '@mui/icons-material/DownloadRounded'
 import PrintRounded from '@mui/icons-material/PrintRounded'
 import TrendingUpRounded from '@mui/icons-material/TrendingUpRounded'
 import TrendingDownRounded from '@mui/icons-material/TrendingDownRounded'
 
 import { api, apiError } from '../api/client'
 import { PageHeader } from '../components/PageHeader'
+import { exportComprehensiveWorkbookToExcel } from '../utils/reportExport'
 
 export type PaymentMethodChoice = 'Petty Cash' | 'First Payment' | 'GPay'
 
@@ -42,6 +44,8 @@ interface DayBookItem {
 
 interface DayBookResponse {
   date: string
+  from_date?: string
+  to_date?: string
   date_display: string
   incomes: DayBookItem[]
   expenses: DayBookItem[]
@@ -51,6 +55,8 @@ interface DayBookResponse {
   summary: {
     opening_petty_cash?: number
     opening_first_payment?: number
+    today_petty_income?: number
+    today_first_income?: number
     petty_cash_income: number
     first_payment_income: number
     gpay_income: number
@@ -80,7 +86,8 @@ function shiftDate(dateStr: string, days: number): string {
 export function DayBookPage() {
   const queryClient = useQueryClient()
   const todayStr = new Date().toISOString().slice(0, 10)
-  const [selectedDate, setSelectedDate] = useState<string>(todayStr)
+  const [fromDate, setFromDate] = useState<string>(todayStr)
+  const [toDate, setToDate] = useState<string>(todayStr)
   const [methodFilter, setMethodFilter] = useState<'all' | 'petty' | 'first_payment' | 'gpay'>('all')
 
   // Manual entry modal state
@@ -89,7 +96,7 @@ export function DayBookPage() {
   const [particulars, setParticulars] = useState('')
   const [amount, setAmount] = useState('')
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethodChoice>('Petty Cash')
-  const [entryDate, setEntryDate] = useState(selectedDate)
+  const [entryDate, setEntryDate] = useState(todayStr)
   const [referenceNo, setReferenceNo] = useState('')
   const [category, setCategory] = useState('')
   const [formError, setFormError] = useState('')
@@ -99,9 +106,9 @@ export function DayBookPage() {
   const [deleteError, setDeleteError] = useState('')
 
   const { data, isLoading, error } = useQuery({
-    queryKey: ['daybook', selectedDate, methodFilter],
+    queryKey: ['daybook', fromDate, toDate, methodFilter],
     queryFn: async () => {
-      const params: Record<string, string> = { date: selectedDate }
+      const params: Record<string, string> = { from_date: fromDate, to_date: toDate }
       if (methodFilter !== 'all') params.method = methodFilter
       return (await api.get<DayBookResponse>('/daybook/', { params })).data
     },
@@ -119,7 +126,7 @@ export function DayBookPage() {
         particulars: particulars.trim(),
         amount: Number(amount),
         payment_method: paymentMethod,
-        date: entryDate || selectedDate,
+        date: entryDate || toDate,
         category: category.trim() || null,
         reference_no: referenceNo.trim() || null,
       })
@@ -157,7 +164,7 @@ export function DayBookPage() {
 
   const openAddModal = (type: 'income' | 'expense') => {
     setEntryType(type)
-    setEntryDate(selectedDate)
+    setEntryDate(toDate)
     setParticulars('')
     setAmount('')
     setPaymentMethod('Petty Cash')
@@ -169,6 +176,71 @@ export function DayBookPage() {
 
   const handlePrint = () => {
     window.print()
+  }
+
+  const handleDownloadExcel = () => {
+    if (!data) return
+    const periodText = data.date_display || (fromDate === toDate ? fromDate : `${fromDate} to ${toDate}`)
+    const entryColumns = [
+      { header: 'S.No', key: 'sno' },
+      { header: 'Date', key: 'date' },
+      { header: 'Particulars', key: 'particulars' },
+      { header: 'Payment Method', key: 'payment_method' },
+      { header: 'Account', key: 'account_name' },
+      { header: 'Reference No', key: 'reference_no' },
+      { header: 'Recorded By', key: 'recorded_by' },
+      { header: 'Amount (INR)', key: 'amount' },
+    ]
+    const incomeRows: Array<Record<string, unknown>> = [
+      ...(data.incomes || []).map((item) => ({ ...item })),
+      { sno: '', date: '', particulars: 'TOTAL INCOME (incl. Opening Carry-Forward)', payment_method: '', account_name: '', reference_no: '', recorded_by: '', amount: data.total_income },
+    ]
+    const expenseRows: Array<Record<string, unknown>> = [
+      ...(data.expenses || []).map((item) => ({ ...item })),
+      { sno: '', date: '', particulars: 'TOTAL EXPENSES', payment_method: '', account_name: '', reference_no: '', recorded_by: '', amount: data.total_expenses },
+    ]
+    const summaryRows = [
+      { metric: 'Opening Petty Cash', amount: data.summary?.opening_petty_cash ?? 0 },
+      { metric: 'Opening First Payment', amount: data.summary?.opening_first_payment ?? 0 },
+      { metric: 'Period Petty Cash Income', amount: data.summary?.today_petty_income ?? 0 },
+      { metric: 'Period First Payment Income', amount: data.summary?.today_first_income ?? 0 },
+      { metric: 'Period GPay Income', amount: data.summary?.gpay_income ?? 0 },
+      { metric: 'Total Income (incl. Opening)', amount: data.total_income ?? 0 },
+      { metric: 'Petty Cash Expenses', amount: data.summary?.petty_cash_expense ?? 0 },
+      { metric: 'First Payment Expenses', amount: data.summary?.first_payment_expense ?? 0 },
+      { metric: 'GPay Expenses', amount: data.summary?.gpay_expense ?? 0 },
+      { metric: 'Total Expenses', amount: data.total_expenses ?? 0 },
+      { metric: 'Net Balance (Earned)', amount: data.net_earned ?? 0 },
+      { metric: 'Net Petty Cash', amount: data.summary?.net_petty_cash ?? 0 },
+      { metric: 'Net First Payment', amount: data.summary?.net_first_payment ?? 0 },
+      { metric: 'Net GPay', amount: data.summary?.net_gpay ?? 0 },
+    ]
+
+    exportComprehensiveWorkbookToExcel({
+      title: 'Day Book Report',
+      periodText,
+      filenamePrefix: `DayBook_${fromDate}${fromDate !== toDate ? `_to_${toDate}` : ''}`,
+      sheets: [
+        {
+          sheetName: 'Summary',
+          columns: [
+            { header: 'Metric', key: 'metric' },
+            { header: 'Amount (INR)', key: 'amount' },
+          ],
+          rows: summaryRows,
+        },
+        {
+          sheetName: 'Incomes',
+          columns: entryColumns,
+          rows: incomeRows,
+        },
+        {
+          sheetName: 'Expenses',
+          columns: entryColumns,
+          rows: expenseRows,
+        },
+      ],
+    })
   }
 
   // Totals by column for footer (Petty Cash & First Payment carry forward across days)
@@ -209,6 +281,16 @@ export function DayBookPage() {
             </Button>
             <Button
               variant="outlined"
+              color="success"
+              startIcon={<DownloadRounded />}
+              onClick={handleDownloadExcel}
+              disabled={!data || isLoading}
+              sx={{ fontWeight: 600, borderRadius: 2 }}
+            >
+              Download Excel
+            </Button>
+            <Button
+              variant="outlined"
               startIcon={<PrintRounded />}
               onClick={handlePrint}
               sx={{ fontWeight: 600, borderRadius: 2 }}
@@ -237,11 +319,14 @@ export function DayBookPage() {
           alignItems={{ xs: 'stretch', md: 'center' }}
           justifyContent="space-between"
         >
-          {/* Date Picker & Quick Shift Buttons */}
-          <Stack direction="row" spacing={1} alignItems="center">
+          {/* Date Range Picker & Quick Shift Buttons */}
+          <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
             <IconButton
               size="small"
-              onClick={() => setSelectedDate((d) => shiftDate(d, -1))}
+              onClick={() => {
+                setFromDate((d) => shiftDate(d, -1))
+                setToDate((d) => shiftDate(d, -1))
+              }}
               title="Previous Day"
               sx={{ border: '1px solid', borderColor: 'divider' }}
             >
@@ -251,16 +336,37 @@ export function DayBookPage() {
             <TextField
               type="date"
               size="small"
-              label="Report Date"
-              value={selectedDate}
-              onChange={(e) => setSelectedDate(e.target.value)}
+              label="From Date"
+              value={fromDate}
+              onChange={(e) => {
+                const next = e.target.value
+                setFromDate(next)
+                if (next && toDate && next > toDate) setToDate(next)
+              }}
               InputLabelProps={{ shrink: true }}
-              sx={{ width: 170 }}
+              sx={{ width: 165 }}
+            />
+
+            <TextField
+              type="date"
+              size="small"
+              label="To Date"
+              value={toDate}
+              onChange={(e) => {
+                const next = e.target.value
+                setToDate(next)
+                if (next && fromDate && next < fromDate) setFromDate(next)
+              }}
+              InputLabelProps={{ shrink: true }}
+              sx={{ width: 165 }}
             />
 
             <IconButton
               size="small"
-              onClick={() => setSelectedDate((d) => shiftDate(d, 1))}
+              onClick={() => {
+                setFromDate((d) => shiftDate(d, 1))
+                setToDate((d) => shiftDate(d, 1))
+              }}
               title="Next Day"
               sx={{ border: '1px solid', borderColor: 'divider' }}
             >
@@ -269,8 +375,11 @@ export function DayBookPage() {
 
             <Button
               size="small"
-              variant={selectedDate === todayStr ? 'contained' : 'outlined'}
-              onClick={() => setSelectedDate(todayStr)}
+              variant={fromDate === todayStr && toDate === todayStr ? 'contained' : 'outlined'}
+              onClick={() => {
+                setFromDate(todayStr)
+                setToDate(todayStr)
+              }}
               startIcon={<CalendarTodayRounded sx={{ fontSize: 16 }} />}
               sx={{ textTransform: 'none', fontWeight: 600, ml: 0.5 }}
             >

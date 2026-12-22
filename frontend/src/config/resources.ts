@@ -57,7 +57,8 @@ export const resources: Record<string, ResourceConfig> = {
     title: 'In Jobs', singular: 'In job', permission: 'injobs', endpoint: '/in-jobs/',
     description: 'Create in-house jobs here. Open jobs appear as previews on the Job Board; full details unlock for the person who accepts them.',
     columns: [
-      { key: 'job_number', label: 'Job no.' }, { key: 'customer_name', label: 'Customer' },
+      { key: 'job_number', label: 'Job no.' }, { key: 'preview_image', label: 'Preview', kind: 'image' },
+      { key: 'customer_name', label: 'Customer' },
       { key: 'job_type', label: 'Job type' },
       { key: 'gsm', label: 'GSM' }, { key: 'side_mode', label: 'SS / DS' }, { key: 'quantity', label: 'Quantity' }, { key: 'click_count', label: 'Clicks' },
       { key: 'total_amount', label: 'Value', kind: 'money' },
@@ -262,6 +263,7 @@ export const resources: Record<string, ResourceConfig> = {
     description: 'Schedule, dispatch, and confirm completed deliveries.',
     columns: [
       { key: 'job_number', label: 'Job no.' },
+      { key: 'preview_image', label: 'Preview', kind: 'image' },
       { key: 'job_type', label: 'Job Type' },
       { key: 'job_value', label: 'Job Value', kind: 'money' },
       { key: 'delivery_date', label: 'Delivery date', kind: 'date' },
@@ -299,6 +301,8 @@ export const resources: Record<string, ResourceConfig> = {
     columns: [
       { key: 'wastage_date', label: 'Date', kind: 'date' },
       { key: 'in_job_number', label: 'Job No.' },
+      { key: 'designer_name', label: 'Designer' },
+      { key: 'printer_name', label: 'Printer' },
       { key: 'wastage_type', label: 'Type', kind: 'status' },
       { key: 'quantity', label: 'Wastage Qty' },
       { key: 'machine_name', label: 'Machine' },
@@ -311,6 +315,7 @@ export const resources: Record<string, ResourceConfig> = {
         { label: 'Finishing', value: 'finishing' }, { label: 'Machine', value: 'machine' }, { label: 'Other', value: 'other' },
       ] },
       { name: 'quantity', label: 'Quantity', type: 'number', required: true }, { name: 'reason', label: 'Reason', type: 'textarea', required: true },
+      { name: 'designer_name', label: 'Designer name' }, { name: 'printer_name', label: 'Printer name' },
       { name: 'machine', label: 'Machine ID', type: 'number' }, { name: 'stock_item', label: 'Stock item ID', type: 'number' },
       { name: 'in_job', label: 'In job ID', type: 'number' }, { name: 'out_job', label: 'Out job ID', type: 'number' },
     ],
