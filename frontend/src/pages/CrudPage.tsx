@@ -643,7 +643,7 @@ export function CrudPage({ resourceKey, embedded = false }: { resourceKey: strin
           </Button>
         </Card>
       </>}
-      {['enquiries', 'pipeline'].includes(resourceKey) && deleteMutation.isError && <Alert severity="error" sx={{ mb: 2 }}>{apiError(deleteMutation.error)}</Alert>}
+      {['enquiries', 'pipeline', 'stock'].includes(resourceKey) && deleteMutation.isError && <Alert severity="error" sx={{ mb: 2 }}>{apiError(deleteMutation.error)}</Alert>}
       {resourceKey === 'finance' && <FinanceSummary />}
       {['customer-payments', 'vendor-payments'].includes(resourceKey) && <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mb: 2 }}>
         {resourceKey === 'customer-payments'
@@ -964,7 +964,12 @@ export function CrudPage({ resourceKey, embedded = false }: { resourceKey: strin
                             if (window.confirm(`Delete enquiry for ${String(row.customer_name || 'this customer')}? This cannot be undone.`)) deleteMutation.mutate(Number(row.id))
                           }}><DeleteOutlineRounded fontSize="small" /></IconButton></Tooltip>
                         </>}
-                        {resourceKey === 'stock' && <Tooltip title="Adjust stock"><IconButton size="small" color="secondary" onClick={() => { setSaveError(''); setWorkflow({ kind: 'stock-adjust', row }) }}><TuneRounded fontSize="small" /></IconButton></Tooltip>}
+                        {resourceKey === 'stock' && <>
+                          <Tooltip title="Adjust stock"><IconButton size="small" color="secondary" onClick={() => { setSaveError(''); setWorkflow({ kind: 'stock-adjust', row }) }}><TuneRounded fontSize="small" /></IconButton></Tooltip>
+                          <Tooltip title="Delete stock item"><IconButton size="small" color="error" aria-label={`Delete ${String(row.name || 'stock item')}`} disabled={deleteMutation.isPending} onClick={() => {
+                            if (window.confirm(`Delete stock item ${String(row.name || '')}? This cannot be undone.`)) deleteMutation.mutate(Number(row.id))
+                          }}><DeleteOutlineRounded fontSize="small" /></IconButton></Tooltip>
+                        </>}
                         {resourceKey === 'machines' && <Tooltip title="Change machine status"><IconButton size="small" color="secondary" onClick={() => { setSaveError(''); setWorkflow({ kind: 'machine-status', row }) }}><PowerSettingsNewRounded fontSize="small" /></IconButton></Tooltip>}
                         {resourceKey === 'in-jobs' && !['completed', 'cancelled'].includes(String(row.printing_status)) && row.finishing_status !== 'completed' && <Tooltip title="Cancel In Job"><IconButton size="small" color="error" aria-label={`Cancel In Job ${row.job_number}`} disabled={cancelInJobMutation.isPending} onClick={() => {
                           if (window.confirm(`Cancel In Job ${String(row.job_number || '')} for ${String(row.customer_name || 'this customer')}?`)) cancelInJobMutation.mutate(Number(row.id))

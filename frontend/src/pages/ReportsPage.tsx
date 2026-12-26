@@ -116,7 +116,7 @@ interface TabConfig {
 export function ReportsPage() {
   const { canShowPayments } = useAuth()
   const [activeTab, setActiveTab] = useState<'overview' | 'in_jobs' | 'out_jobs' | 'collections' | 'vendor_payments' | 'customers' | 'deliveries' | 'stock' | 'wastage' | 'counters'>('overview')
-  const [datePreset, setDatePreset] = useState<DatePreset>('this_month')
+  const [datePreset, setDatePreset] = useState<DatePreset>('all')
   const [customStart, setCustomStart] = useState('')
   const [customEnd, setCustomEnd] = useState('')
   const [tableSearch, setTableSearch] = useState('')

@@ -410,6 +410,21 @@ class JobWorkflowApiTests(APITestCase):
         self.assertIsNotNone(delivery)
         self.assertEqual(delivery.status, Delivery.Status.READY)
 
+    def test_stock_delete_and_report_comprehensive_out_jobs(self):
+        unused_stock = StockItem.objects.create(name='Unused Paper', category='Paper', unit='sheets', current_stock=10, min_stock=2)
+        used_stock = StockItem.objects.create(name='Used Paper', category='Paper', unit='sheets', current_stock=10, min_stock=2)
+        InJob.objects.create(customer_name='Stock Cust', job_type='Flyer', quantity=10, stock_item=used_stock, created_by=self.user)
+        OutJob.objects.create(customer_name='Report Out Cust', vendor='Vendor R', job_type='Banner', quantity=1, created_by=self.user, accepted_by=self.user)
+
+        self.assertEqual(self.client.delete(reverse('libinjobs:stockitem-detail', args=(unused_stock.pk,))).status_code, status.HTTP_204_NO_CONTENT)
+        self.assertEqual(self.client.delete(reverse('libinjobs:stockitem-detail', args=(used_stock.pk,))).status_code, status.HTTP_409_CONFLICT)
+
+        today = str(timezone.localdate())
+        report = self.client.get(reverse('libinjobs:report-comprehensive'), {'from': today, 'to': today})
+        self.assertEqual(report.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(report.data['out_jobs']), 1)
+        self.assertEqual(report.data['out_jobs'][0]['customer_name'], 'Report Out Cust')
+
     def test_pipeline_accepts_multiple_reference_files_and_more_on_edit(self):
         image_data = BytesIO()
         Image.new('RGB', (2, 2), color='blue').save(image_data, format='PNG')

@@ -6,6 +6,7 @@ from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.http import FileResponse, Http404
 from django.db.models import Count, F, Q, Sum
+from django.db.models.deletion import ProtectedError
 from django.utils import timezone
 from django.utils.dateparse import parse_date
 from rest_framework import status, viewsets
@@ -359,6 +360,15 @@ class StockItemViewSet(SearchableModelViewSet):
             detail = getattr(exc, 'message_dict', None) or {'detail': exc.messages}
             return Response(detail, status=status.HTTP_400_BAD_REQUEST)
         return Response(StockMovementSerializer(movement).data, status=status.HTTP_201_CREATED)
+
+    def destroy(self, request, *args, **kwargs):
+        try:
+            return super().destroy(request, *args, **kwargs)
+        except ProtectedError:
+            return Response(
+                {'detail': 'This stock item cannot be deleted because it is linked to existing jobs or stock movements.'},
+                status=status.HTTP_409_CONFLICT,
+            )
 
 
 class PipelineJobViewSet(SearchableModelViewSet):
@@ -2300,8 +2310,9 @@ class ReportViewSet(viewsets.ViewSet):
 
     @action(detail=False, methods=('get',), url_path='comprehensive')
     def comprehensive(self, request):
+        from datetime import datetime, time
         start, end = self._range(request)
-        profile = getattr(request.user, 'userprofile', None)
+        profile = getattr(request.user, 'libin_profile', None)
         can_show_payments = request.user.is_superuser or (profile and profile.show_payment_details)
 
         in_qs = self._scope(InJob.objects.select_related('customer', 'machine', 'accepted_by').all(), request)
@@ -2316,23 +2327,29 @@ class ReportViewSet(viewsets.ViewSet):
             in_qs = in_qs.filter(Q(accepted_by=request.user) | Q(accepted_by__isnull=True))
             out_qs = out_qs.filter(Q(accepted_by=request.user) | Q(accepted_by__isnull=True))
 
-        if start:
-            in_qs = in_qs.filter(job_date__gte=start)
-            out_qs = out_qs.filter(created_at__date__gte=start)
-            cust_pay_qs = cust_pay_qs.filter(payment_date__gte=start)
-            vend_pay_qs = vend_pay_qs.filter(payment_date__gte=start)
-            deliv_qs = deliv_qs.filter(delivery_date__gte=start)
-            wastage_qs = wastage_qs.filter(wastage_date__gte=start)
-            counters_qs = counters_qs.filter(count_date__gte=start)
+        start_date = parse_date(start) if start else None
+        end_date = parse_date(end) if end else None
+        tz = timezone.get_current_timezone()
 
-        if end:
-            in_qs = in_qs.filter(job_date__lte=end)
-            out_qs = out_qs.filter(created_at__date__lte=end)
-            cust_pay_qs = cust_pay_qs.filter(payment_date__lte=end)
-            vend_pay_qs = vend_pay_qs.filter(payment_date__lte=end)
-            deliv_qs = deliv_qs.filter(delivery_date__lte=end)
-            wastage_qs = wastage_qs.filter(wastage_date__lte=end)
-            counters_qs = counters_qs.filter(count_date__lte=end)
+        if start_date:
+            start_dt = timezone.make_aware(datetime.combine(start_date, time.min), tz)
+            in_qs = in_qs.filter(job_date__gte=start_date)
+            out_qs = out_qs.filter(created_at__gte=start_dt)
+            cust_pay_qs = cust_pay_qs.filter(payment_date__gte=start_date)
+            vend_pay_qs = vend_pay_qs.filter(payment_date__gte=start_date)
+            deliv_qs = deliv_qs.filter(delivery_date__gte=start_date)
+            wastage_qs = wastage_qs.filter(wastage_date__gte=start_date)
+            counters_qs = counters_qs.filter(count_date__gte=start_date)
+
+        if end_date:
+            end_dt = timezone.make_aware(datetime.combine(end_date, time.max), tz)
+            in_qs = in_qs.filter(job_date__lte=end_date)
+            out_qs = out_qs.filter(created_at__lte=end_dt)
+            cust_pay_qs = cust_pay_qs.filter(payment_date__lte=end_date)
+            vend_pay_qs = vend_pay_qs.filter(payment_date__lte=end_date)
+            deliv_qs = deliv_qs.filter(delivery_date__lte=end_date)
+            wastage_qs = wastage_qs.filter(wastage_date__lte=end_date)
+            counters_qs = counters_qs.filter(count_date__lte=end_date)
 
         total_in_revenue = in_qs.aggregate(v=Sum('total_amount'))['v'] or 0
         total_out_revenue = out_qs.aggregate(v=Sum('total_amount'))['v'] or 0
